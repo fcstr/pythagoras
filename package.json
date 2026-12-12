@@ -9,8 +9,11 @@
   "scripts": {
     "dev": "(test -f web/dist/index.html || npm run build -w @pythagoras/web) && python3 -m pythagoras",
     "build": "python3 -m compileall -q pythagoras && npm run build -w @pythagoras/web",
-    "lint": "python3 -m compileall -q pythagoras && npm run typecheck -w @pythagoras/web",
-    "test": "python3 -m unittest discover -s tests/python -p 'test_*.py'",
+    "lint": "python3 -m compileall -q pythagoras && sh -c 'for f in channels/*/index.js; do node --check \"$f\" || exit 1; done' && npm run typecheck -w @pythagoras/web",
+    "test": "npm run test:python && npm run test:web",
+    "test:python": "python3 -m unittest discover -s tests/python -p 'test_*.py'",
+    "test:web": "node --import tsx --test tests/activity.test.mts tests/completed-transcript.test.mts tests/hands-free.test.mts tests/live-transcription.test.mts tests/pcm-stream.test.mts tests/speech-display.test.mts tests/speech-pipeline.test.mts tests/voice-panels.test.mts tests/voice-profile.test.mts",
+    "test:e2e": "playwright test",
     "dev:server": "python3 -m pythagoras",
     "dev:web": "npm run dev -w @pythagoras/web",
     "start": "python3 -m pythagoras",
@@ -18,7 +21,8 @@
     "docs:build": "npm run build -w pythagoras-docs"
   },
   "devDependencies": {
-    "@playwright/test": "1.63.0"
+    "@playwright/test": "1.63.0",
+    "tsx": "^4.19.2"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "^1.8.0"

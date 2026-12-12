@@ -22,31 +22,50 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    # pages: write here is not for deploying — it lets configure-pages turn
-    # Pages on by itself, so a fresh clone of this repo publishes without
-    # anyone visiting the settings screen first.
+    timeout-minutes: 10
+    outputs:
+      pages_enabled: ${{ steps.pages.outputs.enabled }}
     permissions:
       contents: read
       pages: write
       id-token: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
-      - uses: actions/configure-pages@v5
-        with:
-          enablement: true
-      - run: npm install
+      - run: npm ci
       - run: npm run docs:build
-      - uses: actions/upload-pages-artifact@v3
+      - name: Check GitHub Pages status
+        id: pages
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if build_type=$(gh api "repos/${GITHUB_REPOSITORY}/pages" --jq '.build_type' 2>/dev/null); then
+            if [ "$build_type" = "workflow" ]; then
+              echo "enabled=true" >> "$GITHUB_OUTPUT"
+              echo "GitHub Pages is enabled (source: GitHub Actions)."
+            else
+              echo "enabled=false" >> "$GITHUB_OUTPUT"
+              echo "::notice::GitHub Pages is configured with build_type='${build_type}' instead of 'workflow'. Set Settings -> Pages -> Source to 'GitHub Actions' to deploy."
+            fi
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::GitHub Pages is not enabled for ${GITHUB_REPOSITORY}. Skipping deploy (enable once in Settings -> Pages -> Source: GitHub Actions)."
+          fi
+      - if: steps.pages.outputs.enabled == 'true'
+        uses: actions/configure-pages@v6
+      - if: steps.pages.outputs.enabled == 'true'
+        uses: actions/upload-pages-artifact@v5
         with:
           path: docs/.vitepress/dist
 
   deploy:
     needs: build
+    if: needs.build.outputs.pages_enabled == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       pages: write
       id-token: write
@@ -54,5 +73,5 @@ jobs:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
-      - uses: actions/deploy-pages@v4
+      - uses: actions/deploy-pages@v5
         id: deploy
