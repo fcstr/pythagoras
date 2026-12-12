@@ -67,7 +67,7 @@ export default defineConfig({
       },
     ],
 
-    socialLinks: [{ icon: "github", link: "https://github.com/thecodacus/pythagoras" }],
+    socialLinks: [{ icon: "github", link: "https://github.com/fcstr/pythagoras" }],
 
     search: { provider: "local" },
 

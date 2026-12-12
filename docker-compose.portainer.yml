@@ -2,7 +2,7 @@
 # Set the environment variables in Portainer's stack UI.
 services:
   pythagoras:
-    image: ghcr.io/thecodacus/pythagoras:latest
+    image: ghcr.io/fcstr/pythagoras:latest
     container_name: pythagoras
     restart: unless-stopped
     network_mode: host

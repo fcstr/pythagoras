@@ -9,9 +9,9 @@
 </p>
 
 <p align="center">
-  <a href="https://thecodacus.github.io/pythagoras/">Documentation</a> ·
-  <a href="https://thecodacus.github.io/pythagoras/guide/deploying">Deploying</a> ·
-  <a href="https://thecodacus.github.io/pythagoras/channels/writing-a-channel">Write a channel</a>
+  <a href="https://fcstr.github.io/pythagoras/">Documentation</a> ·
+  <a href="https://fcstr.github.io/pythagoras/guide/deploying">Deploying</a> ·
+  <a href="https://fcstr.github.io/pythagoras/channels/writing-a-channel">Write a channel</a>
 </p>
 
 ---
