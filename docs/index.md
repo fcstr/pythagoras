@@ -31,3 +31,4 @@ features:
   - title: A base prompt under 4k tokens
     details: A fresh agent session starts at roughly 3.8k tokens — the agent's identity and memory, its tools, and a listing of installed skills. Skill bodies load when used, not before, so the window you paid for is mostly still yours.
 ---
+<!-- ci-test: noop-docs -->
