@@ -5,3 +5,4 @@ event to SQLite, and replays them to reconnecting browsers over SSE.
 """
 
 __version__ = "0.1.0"
+# ci-test: noop-code
