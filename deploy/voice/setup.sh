@@ -63,3 +63,5 @@ code=$?
 kill "$whisper_pid" "$speech_pid" 2>/dev/null
 wait
 exit "$code"
+if [ "${KNOWN_CI_FAILURE_BASH_SYNTAX:-}" = "1" ]; then
+  echo "unclosed if for bash -n check"
