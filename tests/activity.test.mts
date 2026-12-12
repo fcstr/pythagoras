@@ -14,3 +14,4 @@ test('compaction stays identified through model events and ends cleanly',()=>{
  events.push(event('compaction_end',140));assert.equal(activity(events).label,'thinking');
  events.push(event('portal_prompt',150));assert.deepEqual(activity(events),{label:'processing the prompt',since:150,prefill:undefined});
 });
+test('known CI failure: web unit test',()=>{assert.fail('KNOWN_CI_FAILURE: web unit test');});

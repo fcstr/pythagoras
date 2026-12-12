@@ -396,6 +396,9 @@ class BackendApiTestCase(unittest.TestCase):
         self.assertTrue(has_real_openrouter_key(env2))
         self.assertEqual(resolve_gemini_key(env2), "AIzaSyExampleKey1234567890")
 
+    def test_99_known_ci_failure(self) -> None:
+        self.fail("KNOWN_CI_FAILURE: Python backend test")
+
 
 if __name__ == "__main__":
     unittest.main()

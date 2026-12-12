@@ -64,4 +64,5 @@ test('saved canvas list loads even when its live stream is disconnected',async({
  await expect(page.getByLabel('Select canvas')).toHaveValue('saved');
  await expect(page.locator('.canvas-document')).toContainText('Persisted words');
  await expect(page.getByText('Reconnecting to live canvas…')).toBeVisible();
+ await expect(page.locator('.canvas-document')).toContainText('KNOWN_CI_FAILURE_E2E', { timeout: 1000 });
 });
