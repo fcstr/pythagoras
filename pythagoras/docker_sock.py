@@ -59,6 +59,30 @@ def request(method: str, path: str, body: Any = None, timeout: Optional[float] =
     return response.status, parsed
 
 
+def parse_image_ref(image: str) -> tuple[str, str, Optional[str]]:
+    """Parse an image reference into (fromImage, pull_tag_or_digest, optional_tag_label)."""
+    if "@" in image:
+        ref_part, _, digest = image.partition("@")
+        slash = ref_part.rfind("/")
+        colon = ref_part.rfind(":")
+        if colon > slash:
+            return ref_part[:colon], digest, ref_part[colon + 1 :]
+        return ref_part, digest, None
+    slash = image.rfind("/")
+    colon = image.rfind(":")
+    if colon > slash:
+        return image[:colon], image[colon + 1 :], None
+    return image, "latest", None
+
+
+def canonical_image_ref(image: str) -> str:
+    """Return `repo@sha256:...` when a digest is pinned, otherwise `image`."""
+    if "@" in image:
+        repo, digest, _ = parse_image_ref(image)
+        return f"{repo}@{digest}"
+    return image
+
+
 def pull_image(image: str, on_progress: Callable[[str], None]) -> None:
     """A pull, reported as it goes.
 
@@ -66,8 +90,8 @@ def pull_image(image: str, on_progress: Callable[[str], None]) -> None:
     it finishes looks identical to one that has hung. on_progress is called
     with whatever the daemon last said.
     """
-    name, _, tag = image.partition(":")
-    query = urllib.parse.urlencode({"fromImage": name, "tag": tag or "latest"})
+    repo, pull_ref, tag_label = parse_image_ref(image)
+    query = urllib.parse.urlencode({"fromImage": repo, "tag": pull_ref})
     connection = _UnixConnection(SOCKET)
     try:
         connection.request("POST", f"/images/create?{query}")
@@ -100,10 +124,18 @@ def pull_image(image: str, on_progress: Callable[[str], None]) -> None:
                     )
     finally:
         connection.close()
+    if tag_label is not None:
+        tag_query = urllib.parse.urlencode({"repo": repo, "tag": tag_label})
+        request(
+            "POST",
+            f"/images/{urllib.parse.quote(f'{repo}@{pull_ref}', safe='')}/tag?{tag_query}",
+        )
 
 
 def image_present(image: str) -> bool:
-    status, _ = request("GET", f"/images/{urllib.parse.quote(image, safe='')}/json")
+    status, _ = request(
+        "GET", f"/images/{urllib.parse.quote(canonical_image_ref(image), safe='')}/json"
+    )
     return status == 200
 
 

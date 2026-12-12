@@ -18,9 +18,16 @@ import urllib.request
 
 from . import browser_local as local
 from .db import get_db, get_stored_settings
-from .docker_sock import container_state, docker_available, image_present, pull_image, request
+from .docker_sock import (
+    canonical_image_ref,
+    container_state,
+    docker_available,
+    image_present,
+    pull_image,
+    request,
+)
 
-IMAGE = "lscr.io/linuxserver/chromium:latest"
+IMAGE = "lscr.io/linuxserver/chromium:227704bc-ls67@sha256:669d4cd25ce58f2b06be2fb6db9b2443d338e34f753ef7280b520bd6139727be"
 CONTAINER = "pythagoras-browser"
 # The name compose used, so an existing profile — and its logins — carries over.
 VOLUME = os.environ.get("BROWSER_VOLUME", "pythagoras_browser-profile")
@@ -135,7 +142,7 @@ def _spec(cfg: dict) -> dict:
     port on the same loopback as the portal without publishing it anywhere.
     """
     return {
-        "Image": IMAGE,
+        "Image": canonical_image_ref(IMAGE),
         "Env": [
             "PUID=0",
             "PGID=0",

@@ -2,7 +2,8 @@
 # Set the environment variables in Portainer's stack UI.
 services:
   pythagoras:
-    image: ghcr.io/fcstr/pythagoras:latest
+    # Pin to an immutable digest in production via PYTHAGORAS_IMAGE=ghcr.io/fcstr/pythagoras@sha256:<digest>
+    image: ${PYTHAGORAS_IMAGE:-ghcr.io/fcstr/pythagoras:latest}
     container_name: pythagoras
     restart: unless-stopped
     network_mode: host

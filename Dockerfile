@@ -1,14 +1,14 @@
 # pi requires Node >= 22.19
-FROM node:22-slim AS build
+FROM node:22.24.0-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS build
 WORKDIR /app
-COPY package.json package-lock.json ./
+COPY .npmrc package.json package-lock.json ./
 COPY web/package.json web/
 COPY docs/package.json docs/
 RUN npm ci
 COPY web web
 RUN npm run build -w @pythagoras/web
 
-FROM node:22-slim
+FROM node:22.24.0-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
 WORKDIR /app
 
 # Python 3 for the Pythagoras backend, plus git/openssh/curl/wget for agent tooling.
@@ -18,9 +18,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # uv, so the agent can run Python tooling — a large share of MCP servers are
 # Python and are launched with uvx.
-COPY --from=ghcr.io/astral-sh/uv:0.12.1 /uv /uvx /usr/local/bin/
+COPY --from=ghcr.io/astral-sh/uv:0.12.1@sha256:cf4eedcaa81655197f625739489effcbe71b61ceb1506f332c3facae5deceded /uv /uvx /usr/local/bin/
 
-RUN npm install -g @earendil-works/pi-coding-agent@latest
+RUN npm install -g --ignore-scripts --no-audit --no-fund @earendil-works/pi-coding-agent@1.10.0 && npm cache clean --force
 
 COPY pythagoras pythagoras
 COPY --from=build /app/web/dist web/dist
