@@ -25,6 +25,7 @@ import { McpPanel } from "./McpPanel";
 import { KeepRecent, formatTokens, useKeepRecentSave } from "./KeepRecent";
 import { PeoplePanel } from "./PeoplePanel";
 import { PortalExtensions } from "./PortalExtensions";
+import { UpdatesPanel } from "./UpdatesPanel";
 import { Modal } from "./Modal";
 
 export type Tab =
@@ -35,6 +36,7 @@ export type Tab =
   | "skills"
   | "mcp"
   | "extensions"
+  | "updates"
   | "advanced";
 
 /** Either a fixed tab or one extension's own configuration page. */
@@ -78,6 +80,7 @@ const TABS: { id: Tab; label: string; icon: ReactNode; hint: string }[] = [
     hint: "Servers the agent can pull tools from",
   },
   { id: "extensions", label: "Extensions", icon: <LuBlocks />, hint: "Install and manage packages" },
+  { id: "updates", label: "Updates", icon: <LuDownload />, hint: "Git-tag auto-updater and live reload" },
   { id: "advanced", label: "Advanced", icon: <LuFileJson />, hint: "pi's raw settings file" },
 ];
 
@@ -182,6 +185,7 @@ export function ConfigModal({
           onConfigure={(spec) => setNav({ kind: "ext", spec })}
         />
       )}
+      {nav.kind === "tab" && nav.id === "updates" && <UpdatesPanel onError={setError} />}
       {nav.kind === "tab" && nav.id === "advanced" && (
         <AdvancedPanel settingsPath={settingsPath} onError={setError} />
       )}

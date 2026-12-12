@@ -24,6 +24,7 @@ from .api_people import people_routes
 from .api_routines import routines_routes
 from .api_skills import skills_routes
 from .api_terminal import terminal_routes
+from .api_updater import updater, updater_routes
 from .api_voice import start_maintenance as start_voice_maintenance, voice_routes
 from .auth import AUTH_ENABLED, check_password, is_authed, is_https_request, issue_cookie_value, require_auth
 from .browser_frames import watch_browser_frames
@@ -794,6 +795,7 @@ def build_app(web_dist: Optional[str] = None) -> App:
     browser_routes(app)
     voice_routes(app)
     terminal_routes(app)
+    updater_routes(app)
     # Before the SPA fallback, which answers everything that is not /api.
     mount_browser_proxy(app)
 
@@ -840,6 +842,10 @@ def run() -> None:
 
     from .httpd import make_server
 
+    # Connect to (or auto-start) the detached runner daemon so running `pi`
+    # sessions survive web portal updates and restarts.
+    runner_ok = sessions.ensure_runner()
+
     app = build_app(web_dist_path())
     server = make_server(app, PORT, "0.0.0.0")
 
@@ -852,6 +858,7 @@ def run() -> None:
     print(f"pythagoras (python) listening on :{PORT}")
     print(f"  local bin: {BIN_DIR}")
     print(f"  executor: {EXECUTOR_KIND}")
+    print(f"  runner:   {'daemon (sessions survive restarts)' if runner_ok else 'in-process'}")
     print(f"  workspaces: {WORKSPACE_ROOT}")
     print(f"  auth:     {'password' if AUTH_ENABLED else 'DISABLED'}")
 
@@ -877,9 +884,24 @@ def run() -> None:
     # The voice lease sweep, and reconciliation of a pending managed setup.
     start_voice_maintenance()
 
+    restart_requested = {"flag": False}
+
+    def _request_live_restart() -> None:
+        restart_requested["flag"] = True
+        updater.stop()
+        routine_supervisor.stop()
+        channel_supervisor.shutdown()
+        sessions.shutdown()
+        server.shutdown()
+
+    updater._on_restart = _request_live_restart
+    updater.start()
+
     def shutdown(signum, _frame):
         import signal as _signal
-        print(f"{_signal.Signals(signum).name} received — stopping running sessions")
+        msg = "disconnecting from runner (sessions stay alive)" if sessions.runner_connected else "stopping running sessions"
+        print(f"{_signal.Signals(signum).name} received — {msg}")
+        updater.stop()
         routine_supervisor.stop()
         channel_supervisor.shutdown()
         sessions.shutdown()
@@ -894,3 +916,7 @@ def run() -> None:
         server.serve_forever()
     finally:
         server.server_close()
+
+    if restart_requested["flag"]:
+        import sys
+        os.execv(sys.executable, [sys.executable, "-m", "pythagoras"])

@@ -34,6 +34,8 @@ COPY channels channels
 COPY skills skills
 COPY deploy/voice deploy/voice
 
+ARG PYTHAGORAS_VERSION=dev
+ENV PYTHAGORAS_VERSION=$PYTHAGORAS_VERSION
 ENV PATH=/data/bin:$PATH
 ENV PORT=3000 \
     DATA_DIR=/data \

@@ -30,6 +30,8 @@ from .db import (
 from .executors import build_executor, EXECUTOR_KIND
 from .live_events import LiveEvents
 from .pi_builtins import find_server_builtin, run_builtin
+from .runner import default_socket_path, is_socket_alive
+from .runner_client import RemotePiClient, RunnerClient, spawn_detached_runner
 
 # Thinking markers that escape into the answer.
 #
@@ -85,7 +87,7 @@ COMPACT_SETTLE_MS = 60_000
 
 
 class SessionManager:
-    def __init__(self):
+    def __init__(self, *, runner_socket: Optional[str] = None, auto_reconcile: bool = True):
         self._live: dict[str, dict] = {}  # id -> {"client": ..., "executor": ...}
         self._stream = LiveEvents(append_event)
         self._listeners: dict[str, list[Callable]] = {}
@@ -103,11 +105,76 @@ class SessionManager:
         # Client startup in flight, so two callers cannot launch two of them.
         self._starting: dict[str, threading.Event] = {}
         self._start_result: dict[str, Any] = {}
+        # Optional external runner daemon so `pi` sessions survive portal restarts.
+        self._runner: Optional[RunnerClient] = None
 
         os.makedirs(SESSION_ROOT, exist_ok=True)
-        orphaned = mark_orphaned_sessions_interrupted()
-        if orphaned > 0:
-            print(f"[portal] marked {orphaned} session(s) interrupted (server restarted mid-run)")
+        mode = os.environ.get("RUNNER_MODE", "auto").strip().lower()
+        sock = runner_socket or default_socket_path()
+        if mode != "inprocess" and is_socket_alive(sock, timeout=0.5):
+            self.attach_runner(RunnerClient(sock), reconcile=auto_reconcile)
+        elif auto_reconcile:
+            orphaned = mark_orphaned_sessions_interrupted()
+            if orphaned > 0:
+                print(f"[portal] marked {orphaned} session(s) interrupted (server restarted mid-run)")
+
+    # --- runner daemon integration ---
+
+    @property
+    def runner_connected(self) -> bool:
+        return bool(self._runner and self._runner.connected)
+
+    def ensure_runner(self, socket_path: Optional[str] = None) -> bool:
+        """Connect to (or auto-start) the detached runner daemon so sessions survive
+        web portal updates and restarts."""
+        if os.environ.get("RUNNER_MODE", "auto").strip().lower() == "inprocess":
+            return False
+        if self._runner and self._runner.connected:
+            return True
+        sock = socket_path or default_socket_path()
+        if not is_socket_alive(sock, timeout=0.5):
+            if os.environ.get("RUNNER_AUTOSTART", "1").strip() == "0":
+                return False
+            if not spawn_detached_runner(sock):
+                return False
+        self.attach_runner(RunnerClient(sock), reconcile=True)
+        return True
+
+    def attach_runner(self, runner: RunnerClient, *, reconcile: bool = True) -> None:
+        """Attach to an existing `RunnerClient` and adopt any already-running sessions."""
+        self._runner = runner
+        runner.start_subscriber(self._on_runner_event)
+        active_ids: set[str] = set()
+        try:
+            for item in runner.list_sessions():
+                sid = str(item.get("sessionId") or "")
+                if sid and item.get("running"):
+                    active_ids.add(sid)
+                    with self._lock:
+                        self._live[sid] = {
+                            "client": RemotePiClient(runner, sid, item.get("sessionFile")),
+                            "executor": None,
+                        }
+        except Exception as e:
+            print(f"[portal] failed to query runner sessions: {e}")
+        if reconcile:
+            orphaned = mark_orphaned_sessions_interrupted(exclude_ids=active_ids)
+            if orphaned > 0:
+                print(f"[portal] marked {orphaned} session(s) interrupted (server restarted mid-run)")
+            if active_ids:
+                print(f"[portal] reattached to {len(active_ids)} running session(s) in runner")
+
+    def _on_runner_event(self, session_id: str, row: dict) -> None:
+        self._emit(f"session:{session_id}", row)
+
+    def active_session_ids(self) -> list[str]:
+        if self._runner:
+            try:
+                return [str(s["sessionId"]) for s in self._runner.list_sessions() if s.get("running")]
+            except Exception:
+                pass
+        with self._lock:
+            return [sid for sid, entry in self._live.items() if entry["client"].running]
 
     # --- subscription (one event name per session, like the TS EventEmitter) ---
 
@@ -135,11 +202,21 @@ class SessionManager:
     # --- status ---
 
     def is_running(self, session_id: str) -> bool:
+        if self._runner:
+            try:
+                return any(
+                    s.get("sessionId") == session_id and s.get("running")
+                    for s in self._runner.list_sessions()
+                )
+            except Exception:
+                pass
         with self._lock:
             live = self._live.get(session_id)
         return bool(live and live["client"].running)
 
     def live_snapshot(self, session_id: str) -> list[dict]:
+        if self._runner:
+            return self._runner.snapshot(session_id)
         return self._stream.snapshot(session_id)
 
     def _mark(self, session_id: str, status: str) -> None:
@@ -212,7 +289,6 @@ class SessionManager:
         if not session:
             raise RuntimeError(f"Unknown session {session_id}")
 
-        executor = build_executor(EXECUTOR_KIND, SESSION_ROOT)
         os.makedirs(os.path.join(SESSION_ROOT, session_id), exist_ok=True)
 
         # The session's own choices win over the portal defaults. Without this a
@@ -226,7 +302,8 @@ class SessionManager:
             provider = settings.get("provider") or "google"
             model = settings.get("model") or "gemini-3.5-flash"
             update_session(session_id, {"provider": provider, "model": model})
-        client = executor.launch({
+
+        launch_opts = {
             "sessionId": session_id,
             "workspacePath": session["workspace"],
             "provider": provider,
@@ -243,7 +320,17 @@ class SessionManager:
             # A routine may be exempted from the taint rules; nothing else can be.
             "enforceTaint": routine_guards(session.get("routine_slug")) if session.get("kind") == "routine" else True,
             "role": session.get("role"),
-        })
+        }
+
+        if self._runner:
+            info = self._runner.launch(session_id, launch_opts)
+            client = RemotePiClient(self._runner, session_id, info.get("sessionFile"))
+            with self._lock:
+                self._live[session_id] = {"client": client, "executor": None}
+            return client
+
+        executor = build_executor(EXECUTOR_KIND, SESSION_ROOT)
+        client = executor.launch(launch_opts)
 
         # pi writes the file lazily, so it usually does not exist yet at launch.
         # Recorded the first time it appears; from then on this exact conversation
@@ -536,6 +623,8 @@ class SessionManager:
 
     def respond_ui(self, session_id: str, id_: str, response: dict) -> bool:
         """Answer an extension dialog for a live session."""
+        if self._runner:
+            return self._runner.respond_ui(session_id, id_, response)
         with self._lock:
             live = self._live.get(session_id)
         return live["client"].respond_ui(id_, response) if live else False
@@ -625,6 +714,19 @@ class SessionManager:
     # --- stopping ---
 
     def abort(self, session_id: str) -> None:
+        if self._runner:
+            if not self.is_running(session_id):
+                with self._lock:
+                    if session_id in self._compacting:
+                        self._cancel_pending.add(session_id)
+                self._settle_compaction(session_id)
+                return
+            self._runner.abort(session_id)
+            self._settle_compaction(session_id)
+            update_session(session_id, {"status": "idle"})
+            self._record(session_id, "portal_status", {"status": "idle", "aborted": True})
+            return
+
         with self._lock:
             live = self._live.get(session_id)
         if not live or not live["client"].running:
@@ -652,12 +754,16 @@ class SessionManager:
     def stop(self, session_id: str) -> None:
         with self._lock:
             live = self._live.pop(session_id, None)
+        if self._runner:
+            self._runner.stop(session_id)
+            return
         if not live:
             return
         live["client"].dispose()
         self._stream.clear(session_id)
         try:
-            live["executor"].cleanup(session_id)
+            if live.get("executor") is not None:
+                live["executor"].cleanup(session_id)
         except Exception:
             pass
 
@@ -667,6 +773,11 @@ class SessionManager:
         self.stop(session_id)
 
     def shutdown(self) -> None:
+        if self._runner:
+            # Leave running `pi` sessions alive in the external runner daemon
+            # so they survive web portal updates and restarts.
+            self._runner.close()
+            return
         with self._lock:
             ids = list(self._live.keys())
         for session_id in ids:

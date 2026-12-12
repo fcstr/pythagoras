@@ -1,7 +1,32 @@
 services:
+  # Persistent pi session runner — owns running `pi --mode rpc` processes so
+  # updating or restarting the web portal never interrupts active agent runs.
+  runner:
+    build: .
+    container_name: pythagoras-runner
+    command: ["python3", "-m", "pythagoras.runner"]
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - portal-data:/data
+      - ${WORKSPACES_DIR:-/root/repos}:/workspaces
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      RUNNER_SOCKET: /data/run/runner.sock
+      EXECUTOR: ${EXECUTOR:-host}
+      PI_PROVIDER: ${PI_PROVIDER:-}
+      PI_MODEL: ${PI_MODEL:-}
+      PI_THINKING_LEVEL: ${PI_THINKING_LEVEL:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      LLAMA_DISK_CACHE_MODELS: ${LLAMA_DISK_CACHE_MODELS:-}
+      LLAMA_BASE_URL: ${LLAMA_BASE_URL:-}
+
   portal:
     build: .
     container_name: pythagoras
+    depends_on:
+      - runner
     restart: unless-stopped
     network_mode: host
     volumes:
@@ -13,6 +38,9 @@ services:
       # Required for managed Browser/Voice add-ons and EXECUTOR=container.
       - /var/run/docker.sock:/var/run/docker.sock
     environment:
+      # Connects to the persistent runner sidecar so sessions survive portal updates.
+      RUNNER_SOCKET: /data/run/runner.sock
+      RUNNER_AUTOSTART: "0"
       # Must match container_name; managed voice shares this network namespace.
       PORTAL_CONTAINER_NAME: pythagoras
       # With host networking the portal binds PORT directly on the host.
