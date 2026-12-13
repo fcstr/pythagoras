@@ -17,10 +17,17 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-from .docker_sock import container_state, docker_available, image_present, pull_image, request
+from .docker_sock import (
+    canonical_image_ref,
+    container_state,
+    docker_available,
+    image_present,
+    pull_image,
+    request,
+)
 
 CONTAINER = "pythagoras-voice"
-IMAGE = "nvidia/cuda:12.4.1-devel-ubuntu22.04"
+IMAGE = "nvidia/cuda:12.4.1-devel-ubuntu22.04@sha256:da6791294b0b04d7e65d87b7451d6f2390b4d36225ab0701ee7dfec5769829f5"
 VOLUME = "pythagoras_voice-models"
 WHISPER_URL = "http://127.0.0.1:8188/inference"
 BREEZE_URL = "http://127.0.0.1:7862/v1/audio/speech"
@@ -146,7 +153,7 @@ def voice_network_mode() -> str:
 
 def container_spec(script: str, network_mode: str) -> dict:
     return {
-        "Image": IMAGE,
+        "Image": canonical_image_ref(IMAGE),
         "Tty": True,
         "Cmd": ["bash", "-c", script],
         "Labels": {"pythagoras.addon": "voice", "pythagoras.voice-network": "shared-v1"},

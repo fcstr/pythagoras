@@ -31,17 +31,17 @@ if [ ! -x whisper/build/bin/whisper-server ]; then
 fi
 mkdir -p models
 download() {
-  local url="$1" destination="$2"
+  local url="$1" destination="$2" sha256="$3"
   if [ ! -s "$destination" ]; then
-    aria2c --continue=true --max-connection-per-server=4 --split=4 --min-split-size=16M --file-allocation=none --auto-file-renaming=false --max-tries=5 --retry-wait=5 --summary-interval=10 --console-log-level=warn --checksum=sha-256=a00c9f678b4c5ae03d1dcd228f636b329352cda200823faef4e01d3bd97c0a89 --dir="$(dirname "$destination")" --out="$(basename "$destination").part" "$url" 2>&1 | tr '\r' '\n'
+    aria2c --continue=true --max-connection-per-server=4 --split=4 --min-split-size=16M --file-allocation=none --auto-file-renaming=false --max-tries=5 --retry-wait=5 --summary-interval=10 --console-log-level=warn --checksum="sha-256=${sha256}" --dir="$(dirname "$destination")" --out="$(basename "$destination").part" "$url" 2>&1 | tr '\r' '\n'
     mv "$destination.part" "$destination"
   fi
 }
 echo 'VOICE_STAGE: Downloading multilingual Whisper base'
-bash whisper/models/download-ggml-model.sh base /voice/models 2>&1 | tr '\r' '\n'
+download "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.bin" /voice/models/ggml-base.bin "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe"
 if [ ! -s models/breeze-q8_0.gguf ]; then
   echo 'VOICE_STAGE: Downloading full-precision Breeze-TTS-2'
-  download "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/056144d2744697c9439bd32647279674dba0c964/Breeze-TTS-2-GGUF/breeze-tts-2-bf16.gguf" models/breeze-bf16.gguf
+  download "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/056144d2744697c9439bd32647279674dba0c964/Breeze-TTS-2-GGUF/breeze-tts-2-bf16.gguf" models/breeze-bf16.gguf "a00c9f678b4c5ae03d1dcd228f636b329352cda200823faef4e01d3bd97c0a89"
   echo 'VOICE_STAGE: Quantizing Breeze to Q8_0 on CPU'
   audio/build/portal/bin/audiocpp_gguf --input models/breeze-bf16.gguf --output models/breeze-q8_0.partial.gguf --type q8_0 --overwrite
   audio/build/portal/bin/audiocpp_gguf --inspect models/breeze-q8_0.partial.gguf

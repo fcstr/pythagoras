@@ -396,6 +396,56 @@ class BackendApiTestCase(unittest.TestCase):
         self.assertTrue(has_real_openrouter_key(env2))
         self.assertEqual(resolve_gemini_key(env2), "AIzaSyExampleKey1234567890")
 
+    def test_07_pinned_image_refs_and_docker_sock_parsing(self) -> None:
+        from pythagoras import browser_service, voice_service
+        from pythagoras.docker_sock import canonical_image_ref, parse_image_ref
+
+        chromium_ref = "lscr.io/linuxserver/chromium:227704bc-ls67@sha256:669d4cd25ce58f2b06be2fb6db9b2443d338e34f753ef7280b520bd6139727be"
+        self.assertEqual(
+            parse_image_ref(chromium_ref),
+            (
+                "lscr.io/linuxserver/chromium",
+                "sha256:669d4cd25ce58f2b06be2fb6db9b2443d338e34f753ef7280b520bd6139727be",
+                "227704bc-ls67",
+            ),
+        )
+        self.assertEqual(
+            canonical_image_ref(chromium_ref),
+            "lscr.io/linuxserver/chromium@sha256:669d4cd25ce58f2b06be2fb6db9b2443d338e34f753ef7280b520bd6139727be",
+        )
+
+        uv_ref = "ghcr.io/astral-sh/uv@sha256:cf4eedcaa81655197f625739489effcbe71b61ceb1506f332c3facae5deceded"
+        self.assertEqual(
+            parse_image_ref(uv_ref),
+            (
+                "ghcr.io/astral-sh/uv",
+                "sha256:cf4eedcaa81655197f625739489effcbe71b61ceb1506f332c3facae5deceded",
+                None,
+            ),
+        )
+        self.assertEqual(canonical_image_ref(uv_ref), uv_ref)
+
+        self.assertEqual(
+            parse_image_ref("localhost:5000/pythagoras-runner"),
+            ("localhost:5000/pythagoras-runner", "latest", None),
+        )
+        self.assertEqual(
+            parse_image_ref("localhost:5000/pythagoras-runner:1.0.0"),
+            ("localhost:5000/pythagoras-runner", "1.0.0", None),
+        )
+
+        for img in (browser_service.IMAGE, voice_service.IMAGE):
+            self.assertIn("@sha256:", img)
+            self.assertFalse(img.endswith(":latest"))
+
+        browser_spec = browser_service._spec(
+            {"user": "u", "password": "p", "port": "3010", "httpsPort": "3011"}
+        )
+        self.assertEqual(browser_spec["Image"], canonical_image_ref(browser_service.IMAGE))
+
+        voice_spec = voice_service.container_spec("echo ok", "host")
+        self.assertEqual(voice_spec["Image"], canonical_image_ref(voice_service.IMAGE))
+
 
 if __name__ == "__main__":
     unittest.main()

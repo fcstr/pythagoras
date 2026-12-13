@@ -23,7 +23,8 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
 
   pythagoras:
-    image: ghcr.io/fcstr/pythagoras:latest
+    # Pin to an immutable digest in production via PYTHAGORAS_IMAGE=ghcr.io/fcstr/pythagoras@sha256:<digest>
+    image: ${PYTHAGORAS_IMAGE:-ghcr.io/fcstr/pythagoras:latest}
     container_name: pythagoras
     depends_on:
       - pythagoras-runner

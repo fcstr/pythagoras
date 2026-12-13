@@ -220,7 +220,7 @@ def install_channel_package(spec: str) -> str:
             f.write("\n")
 
     proc = subprocess.run(
-        ["npm", "install", "--omit=dev", "--no-audit", "--no-fund", spec],
+        ["npm", "install", "--omit=dev", "--save-exact", "--no-audit", "--no-fund", spec],
         cwd=directory,
         capture_output=True,
         text=True,

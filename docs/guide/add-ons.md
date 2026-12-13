@@ -106,7 +106,7 @@ sudo systemctl restart docker
 Run the same CUDA image used by the installer:
 
 ```sh
-docker run --rm --gpus all nvidia/cuda:12.4.1-devel-ubuntu22.04 nvidia-smi
+docker run --rm --gpus all nvidia/cuda:12.4.1-devel-ubuntu22.04@sha256:da6791294b0b04d7e65d87b7451d6f2390b4d36225ab0701ee7dfec5769829f5 nvidia-smi
 ```
 
 Continue only when this lists your GPU.
@@ -128,7 +128,7 @@ The first installation needs internet access for container registries, Ubuntu pa
 ::: details Browser container, storage and ports
 | Item | Value |
 | --- | --- |
-| Image | `lscr.io/linuxserver/chromium:latest` |
+| Image | `lscr.io/linuxserver/chromium:227704bc-ls67@sha256:669d4cd25ce58f2b06be2fb6db9b2443d338e34f753ef7280b520bd6139727be` |
 | Container | `pythagoras-browser` |
 | Profile volume | `pythagoras_browser-profile` (override: `BROWSER_VOLUME`) |
 | Network | Host |
@@ -305,7 +305,7 @@ Rebuilding the portal does not recreate its sibling add-on containers.
 Browser installation reuses an existing local image; to fetch a newer image, pull it explicitly, then **Remove → Install** in Settings:
 
 ```sh
-docker pull lscr.io/linuxserver/chromium:latest
+docker pull lscr.io/linuxserver/chromium:227704bc-ls67@sha256:669d4cd25ce58f2b06be2fb6db9b2443d338e34f753ef7280b520bd6139727be
 ```
 
 ### Recreate Voice after a portal update
