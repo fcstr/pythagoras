@@ -4,6 +4,12 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+  workflow_call:
+    inputs:
+      version:
+        description: "Release semver without leading v (e.g. 0.2.0)"
+        required: false
+        type: string
   workflow_dispatch:
 
 env:
@@ -34,6 +40,7 @@ jobs:
           images: ${{ env.IMAGE }}
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=${{ inputs.version }},enable=${{ inputs.version != '' }}
             type=semver,pattern={{version}}
             type=sha
       - uses: docker/build-push-action@v6
@@ -43,6 +50,6 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
-            PYTHAGORAS_VERSION=${{ github.ref_name }}
+            PYTHAGORAS_VERSION=${{ inputs.version != '' && format('v{0}', inputs.version) || github.ref_name }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

@@ -4,7 +4,7 @@ services:
   # Persistent pi session runner — keeps active agent runs alive while the web
   # portal container is updated to a new git tag image.
   pythagoras-runner:
-    image: ghcr.io/thecodacus/pythagoras:latest
+    image: ghcr.io/fcstr/pythagoras:latest
     container_name: pythagoras-runner
     command: ["python3", "-m", "pythagoras.runner"]
     restart: unless-stopped
@@ -23,7 +23,7 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
 
   pythagoras:
-    image: ghcr.io/thecodacus/pythagoras:latest
+    image: ghcr.io/fcstr/pythagoras:latest
     container_name: pythagoras
     depends_on:
       - pythagoras-runner

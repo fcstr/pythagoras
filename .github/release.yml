@@ -1,0 +1,41 @@
+# GitHub native PR-based release note categories.
+# Used by both `gh release create --generate-notes` and `release-please`
+# (`changelog-type: github`).
+changelog:
+  exclude:
+    labels:
+      - ignore-for-release
+      - "autorelease: pending"
+      - "autorelease: tagged"
+    authors:
+      - dependabot
+  categories:
+    - title: Breaking Changes
+      labels:
+        - breaking
+        - breaking-change
+    - title: Features
+      labels:
+        - feat
+        - feature
+        - enhancement
+    - title: Bug Fixes
+      labels:
+        - fix
+        - bug
+    - title: Performance & Refactoring
+      labels:
+        - perf
+        - refactor
+    - title: Documentation
+      labels:
+        - docs
+        - documentation
+    - title: Maintenance & CI
+      labels:
+        - chore
+        - ci
+        - dependencies
+    - title: Other Changes
+      labels:
+        - "*"

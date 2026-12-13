@@ -38,7 +38,7 @@ from .db import get_stored_settings, set_settings
 
 _SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$")
 _REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-DEFAULT_REPO = os.environ.get("UPDATE_REPO", "thecodacus/pythagoras").strip() or "thecodacus/pythagoras"
+DEFAULT_REPO = os.environ.get("UPDATE_REPO", "fcstr/pythagoras").strip() or "fcstr/pythagoras"
 
 
 def _now_iso() -> str:
