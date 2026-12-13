@@ -494,6 +494,19 @@ export const api = {
     }),
   updatePackages: () =>
     json<{ ok: true; output: string }>("/api/packages/update", { method: "POST" }),
+
+  updaterStatus: () => json<UpdaterStatus>("/api/updater/status"),
+  checkUpdates: () => json<UpdaterStatus>("/api/updater/check", { method: "POST" }),
+  saveUpdaterConfig: (patch: Partial<UpdaterConfig>) =>
+    json<{ ok: true; config: UpdaterConfig; status: UpdaterStatus }>("/api/updater/config", {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+  applyUpdate: (tag?: string) =>
+    json<UpdaterStatus>("/api/updater/apply", {
+      method: "POST",
+      body: JSON.stringify(tag ? { tag } : {}),
+    }),
 };
 
 export interface PiModel {
@@ -745,4 +758,28 @@ export interface BrowserStatus {
   allowlist: string;
   sessions: { id: string; title: string; kind: string }[];
   routines: { slug: string; name: string }[];
+}
+
+export interface UpdaterConfig {
+  enabled: boolean;
+  autoApply: boolean;
+  intervalMinutes: number;
+  includePrerelease: boolean;
+  repo: string;
+}
+
+export interface UpdaterStatus {
+  state: "idle" | "checking" | "updating" | "restarting" | "error";
+  mode: "git" | "docker" | "notify";
+  currentVersion: string;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+  availableTags: string[];
+  runnerConnected: boolean;
+  liveUpdateSafe: boolean;
+  activeSessions: number;
+  lastCheckedAt: string | null;
+  lastError: string | null;
+  progress: string[];
+  config: UpdaterConfig;
 }

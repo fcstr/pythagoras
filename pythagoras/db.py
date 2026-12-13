@@ -221,6 +221,7 @@ def get_db() -> sqlite3.Connection:
             isolation_level=None,  # autocommit, like better-sqlite3
         )
         conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("PRAGMA busy_timeout = 5000")
         conn.executescript(SCHEMA)
         _migrate(conn)
         _db = conn
@@ -490,14 +491,25 @@ def events_since(session_id: str, since: int = 0, limit: int = 5000) -> list[dic
         ))
 
 
-def mark_orphaned_sessions_interrupted() -> int:
+def mark_orphaned_sessions_interrupted(exclude_ids: Optional[set[str]] = None) -> int:
     """A session marked `running` at boot cannot actually be running — the process
     that owned it died with the previous server. Mark them interrupted so the UI
-    can offer a resume instead of showing a spinner forever."""
+    can offer a resume instead of showing a spinner forever.
+
+    Sessions still alive in an external runner daemon are excluded so they keep
+    running seamlessly across web portal restarts."""
     with _db_lock:
-        cur = get_db().execute(
-            "UPDATE sessions SET status = 'interrupted', updated_at = datetime('now') WHERE status = 'running'"
-        )
+        if exclude_ids:
+            placeholders = ",".join("?" for _ in exclude_ids)
+            cur = get_db().execute(
+                f"UPDATE sessions SET status = 'interrupted', updated_at = datetime('now') "
+                f"WHERE status = 'running' AND id NOT IN ({placeholders})",
+                tuple(exclude_ids),
+            )
+        else:
+            cur = get_db().execute(
+                "UPDATE sessions SET status = 'interrupted', updated_at = datetime('now') WHERE status = 'running'"
+            )
         return cur.rowcount
 
 
