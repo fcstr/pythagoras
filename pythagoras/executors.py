@@ -92,14 +92,57 @@ def has_real_openrouter_key(env: Optional[dict] = None) -> bool:
 
 
 def _pi_args(opts: dict, session_dir: str) -> list[str]:
-    args = ["--mode", "rpc", "--session-dir", session_dir]
+    # Deliberately omit --provider/--model here: pi treats an unknown CLI
+    # provider (e.g. an offline local llama-server from settings.json) as a
+    # fatal startup error (exit 1). Starting without those flags lets pi boot
+    # cleanly onto an available fallback model, and apply_initial_model() then
+    # requests the preferred provider/model via RPC set_model (which fails
+    # softly without killing the process if that model is unavailable).
+    return ["--mode", "rpc", "--session-dir", session_dir]
+
+
+def apply_initial_model(client, opts: dict, *, label: str = "") -> None:
+    """Best-effort RPC model/thinking selection right after `pi --mode rpc` starts."""
     provider = (opts.get("provider") or "").strip()
     model = (opts.get("model") or "").strip()
+    thinking = (opts.get("thinkingLevel") or "").strip()
+    prefix = f"[{label}] " if label else ""
+
     if model:
-        if provider:
-            args += ["--provider", provider]
-        args += ["--model", model]
-    return args
+        target_provider = provider
+        if not target_provider:
+            try:
+                res = client.send("get_available_models")
+                models = (
+                    ((res.get("data") or {}).get("models") or [])
+                    if res.get("success") is not False
+                    else []
+                )
+                matched = next((m for m in models if m.get("id") == model), None)
+                target_provider = (matched or {}).get("provider") or ""
+            except Exception:
+                target_provider = ""
+        if target_provider:
+            try:
+                res = client.send("set_model", {"provider": target_provider, "modelId": model})
+                if res.get("success") is False:
+                    err = res.get("error") or "unknown error"
+                    print(
+                        f"{prefix}requested model {target_provider}/{model} unavailable ({err}); "
+                        "keeping pi's fallback model",
+                        flush=True,
+                    )
+            except Exception as e:
+                print(
+                    f"{prefix}failed to select initial model {target_provider}/{model}: {e}",
+                    flush=True,
+                )
+
+    if thinking:
+        try:
+            client.send("set_thinking_level", {"level": thinking})
+        except Exception:
+            pass
 
 
 def _pi_env() -> dict:
@@ -159,8 +202,13 @@ class ContainerExecutor:
         os.makedirs(session_dir, exist_ok=True)
 
         passthrough: list[str] = []
-        for key in ("OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "PI_PROVIDER", "PI_MODEL"):
+        gemini_key = resolve_gemini_key()
+        if gemini_key:
+            passthrough += ["-e", f"GEMINI_API_KEY={gemini_key}"]
+        for key in ("OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GOOGLE_API_KEY", "PI_PROVIDER", "PI_MODEL"):
             if os.environ.get(key):
+                if key == "OPENROUTER_API_KEY" and not has_real_openrouter_key():
+                    continue
                 passthrough += ["-e", f"{key}={os.environ[key]}"]
 
         args = [

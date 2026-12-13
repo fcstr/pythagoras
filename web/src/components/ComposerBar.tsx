@@ -42,6 +42,11 @@ const cacheModels = (models: PiModel[]) => {
 const RECENTS_KEY = "pythagoras.recentModels";
 const MAX_RECENTS = 4;
 
+const modelKey = (m: { provider?: string; id: string }) => (m.provider ? `${m.provider}/${m.id}` : m.id);
+
+const isSameModel = (a: { provider?: string; id: string }, b: { provider?: string; id: string }) =>
+  a.id === b.id && (!a.provider || !b.provider || a.provider === b.provider);
+
 function readRecents(): string[] {
   try {
     const raw = JSON.parse(localStorage.getItem(RECENTS_KEY) || "[]");
@@ -51,8 +56,8 @@ function readRecents(): string[] {
   }
 }
 
-function pushRecent(id: string): string[] {
-  const next = [id, ...readRecents().filter((x) => x !== id)].slice(0, MAX_RECENTS);
+function pushRecent(key: string): string[] {
+  const next = [key, ...readRecents().filter((x) => x !== key)].slice(0, MAX_RECENTS);
   try {
     localStorage.setItem(RECENTS_KEY, JSON.stringify(next));
   } catch {
@@ -178,13 +183,16 @@ export function ComposerBar({
 
   const refreshCatalogue = () => {
     setLoadingCatalogue(true);
+    setConfigError(null);
     api
       .models(sessionId)
       .then((next) => {
         setCfg(next);
         cacheModels(next.models?.models ?? []);
       })
-      .catch(() => {})
+      .catch((e) => {
+        setConfigError(e instanceof Error ? e.message : String(e));
+      })
       .finally(() => setLoadingCatalogue(false));
   };
 
@@ -219,27 +227,48 @@ export function ComposerBar({
   }, [open]);
 
   const models = cfg.models.models ?? [];
-  const byId = useMemo(() => new Map(models.map((m) => [m.id, m])), [models]);
+  const byKey = useMemo(() => new Map(models.map((m) => [modelKey(m), m])), [models]);
+  const byId = useMemo(() => {
+    const map = new Map<string, PiModel>();
+    for (const m of models) {
+      if (!map.has(m.id)) map.set(m.id, m);
+    }
+    return map;
+  }, [models]);
 
   // Short list: models picked here before, plus the current one.
   const quick = useMemo(() => {
-    const ids = [...recents];
-    if (cfg.state.model.id && !ids.includes(cfg.state.model.id)) ids.push(cfg.state.model.id);
-    return ids.map((id) => byId.get(id) ?? (id === cfg.state.model.id ? cfg.state.model : null)).filter(Boolean) as PiModel[];
-  }, [recents, cfg, byId]);
+    const out: PiModel[] = [];
+    const seen = new Set<string>();
+    const add = (m: PiModel | null | undefined) => {
+      if (!m || !m.id) return;
+      const k = modelKey(m);
+      if (seen.has(k)) return;
+      seen.add(k);
+      out.push(m);
+    };
+    for (const entry of recents) {
+      add(byKey.get(entry) ?? byId.get(entry));
+    }
+    if (cfg.state.model.id) {
+      add(byKey.get(modelKey(cfg.state.model)) ?? cfg.state.model);
+    }
+    return out;
+  }, [recents, cfg, byKey, byId]);
 
   const filtered = useMemo(() => {
     const q = filter.trim().toLowerCase();
-    return (q ? models.filter((m) => (m.id + m.name).toLowerCase().includes(q)) : models).slice(0, 200);
+    return (
+      q ? models.filter((m) => `${m.provider} ${m.id} ${m.name}`.toLowerCase().includes(q)) : models
+    ).slice(0, 200);
   }, [models, filter]);
 
-  const applyModel = async (id: string) => {
+  const applyModel = async (target: Pick<PiModel, "provider" | "id">) => {
     setBusy(true);
     setConfigError(null);
     try {
-      const target = byId.get(id);
-      await api.setConfig(sessionId, { provider: target?.provider, modelId: id });
-      setRecents(pushRecent(id));
+      await api.setConfig(sessionId, { provider: target.provider, modelId: target.id });
+      setRecents(pushRecent(modelKey(target)));
       await load();
       setOpen(null);
       setShowAll(false);
@@ -370,14 +399,14 @@ export function ComposerBar({
             <>
               {quick.map((m) => (
                 <button
-                  key={m.id}
+                  key={modelKey(m)}
                   type="button"
-                  onClick={() => applyModel(m.id)}
+                  onClick={() => applyModel(m)}
                   className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm text-fg hover:bg-raised"
-                  title={m.id}
+                  title={modelKey(m)}
                 >
                   <span className="truncate">{shortName(m)}</span>
-                  {m.id === cfg.state.model.id && <span className="text-fg-muted">✓</span>}
+                  {isSameModel(m, cfg.state.model) && <span className="text-fg-muted">✓</span>}
                   <OriginTag provider={m.provider} />
                 </button>
               ))}
@@ -404,14 +433,14 @@ export function ComposerBar({
               <div className="max-h-72 overflow-y-auto">
                 {filtered.map((m) => (
                   <button
-                    key={m.id}
+                    key={modelKey(m)}
                     type="button"
-                    onClick={() => applyModel(m.id)}
+                    onClick={() => applyModel(m)}
                     className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm text-fg-muted hover:bg-raised"
-                    title={m.id}
+                    title={modelKey(m)}
                   >
                     <span className="truncate">{shortName(m)}</span>
-                    {m.id === cfg.state.model.id && <span className="text-fg-muted">✓</span>}
+                    {isSameModel(m, cfg.state.model) && <span className="text-fg-muted">✓</span>}
                     <OriginTag provider={m.provider} />
                   </button>
                 ))}

@@ -30,7 +30,7 @@ from .db import (
     mark_orphaned_sessions_interrupted,
     update_session,
 )
-from .executors import EXECUTOR_KIND, build_executor
+from .executors import EXECUTOR_KIND, apply_initial_model, build_executor
 from .live_events import LiveEvents
 from .pi_rpc import PiError
 
@@ -247,12 +247,16 @@ class RunnerServer:
         def on_stderr(chunk: str) -> None:
             text = chunk.strip()
             if text:
+                print(f"[runner:{session_id}] stderr: {text}", flush=True)
                 self._record(session_id, "stderr", {"text": text})
 
         def on_exit(code, _signal) -> None:
             with self._lock:
                 self._live.pop(session_id, None)
             self._stream.clear(session_id)
+            if code not in (0, None):
+                tail = getattr(client, "_stderr_tail", "").strip()
+                print(f"[runner:{session_id}] pi exited (code={code}) {tail}", flush=True)
             current = get_session(session_id)
             if current and current.get("status") == "running":
                 message = f"pi exited unexpectedly (code={code})"
@@ -267,8 +271,11 @@ class RunnerServer:
         client.on("stderr", on_stderr)
         client.on("exit", on_exit)
 
-        with self._lock:
-            self._live[session_id] = {"client": client, "executor": executor}
+        apply_initial_model(client, opts, label=f"runner:{session_id}")
+
+        if client.running:
+            with self._lock:
+                self._live[session_id] = {"client": client, "executor": executor}
         return {
             "sessionId": session_id,
             "running": client.running,

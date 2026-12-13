@@ -21,6 +21,9 @@ services:
       PI_THINKING_LEVEL: ${PI_THINKING_LEVEL:-medium}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
 
   pythagoras:
     # Pin to an immutable digest in production via PYTHAGORAS_IMAGE=ghcr.io/fcstr/pythagoras@sha256:<digest>
@@ -51,6 +54,9 @@ services:
       PI_THINKING_LEVEL: ${PI_THINKING_LEVEL:-medium}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
 
 volumes:
   pythagoras-data:

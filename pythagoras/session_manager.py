@@ -27,7 +27,7 @@ from .db import (
     routine_guards,
     update_session,
 )
-from .executors import build_executor, EXECUTOR_KIND
+from .executors import apply_initial_model, build_executor, EXECUTOR_KIND
 from .live_events import LiveEvents
 from .pi_builtins import find_server_builtin, run_builtin
 from .runner import default_socket_path, is_socket_alive
@@ -387,8 +387,11 @@ class SessionManager:
         client.on("stderr", on_stderr)
         client.on("exit", on_exit)
 
-        with self._lock:
-            self._live[session_id] = {"client": client, "executor": executor}
+        apply_initial_model(client, launch_opts, label=f"session:{session_id}")
+
+        if client.running:
+            with self._lock:
+                self._live[session_id] = {"client": client, "executor": executor}
         return client
 
     # --- prompting ---

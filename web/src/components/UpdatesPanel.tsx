@@ -14,8 +14,12 @@ export function UpdatesPanel({ onError }: { onError: (msg: string | null) => voi
       const next = await api.updaterStatus();
       setStatus(next);
       onError(null);
-      if (reconnecting && next.state === "idle") {
-        window.location.reload();
+      if (reconnecting) {
+        if (next.state === "idle") {
+          window.location.reload();
+        } else if (next.state === "error") {
+          setReconnecting(false);
+        }
       }
     } catch (e) {
       if (reconnecting) return;
@@ -64,12 +68,15 @@ export function UpdatesPanel({ onError }: { onError: (msg: string | null) => voi
   };
 
   const saveConfig = async (patch: Partial<UpdaterConfig>) => {
+    const prev = status;
+    setStatus((cur) => (cur ? { ...cur, config: { ...cur.config, ...patch } } : cur));
     setSaving(true);
     onError(null);
     try {
       const res = await api.saveUpdaterConfig(patch);
       setStatus(res.status);
     } catch (e) {
+      if (prev) setStatus(prev);
       onError(e instanceof Error ? e.message : String(e));
     } finally {
       setSaving(false);
@@ -240,6 +247,7 @@ export function UpdatesPanel({ onError }: { onError: (msg: string | null) => voi
             <p className="text-xs text-fg-subtle">Minimum 5 minutes (default 360 = 6 hours).</p>
           </div>
           <input
+            key={status.config.intervalMinutes}
             type="number"
             min={5}
             max={10080}
