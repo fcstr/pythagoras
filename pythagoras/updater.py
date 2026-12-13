@@ -92,6 +92,37 @@ def _canonical_tag(tag: str) -> str:
     return t if t.startswith("v") else f"v{t}"
 
 
+def _manifest_without_version(ref: str, rel_path: str, repo_root: str) -> Optional[dict]:
+    """Read a JSON manifest from `ref` with its package version fields stripped."""
+    res = _run_git(["show", f"{ref}:{rel_path}"], repo_root, timeout=10)
+    if res.returncode != 0:
+        return None
+    try:
+        data = json.loads(res.stdout)
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    data.pop("version", None)
+    if rel_path == "package-lock.json":
+        packages = data.get("packages")
+        if isinstance(packages, dict) and isinstance(packages.get(""), dict):
+            packages[""] = {k: v for k, v in packages[""].items() if k != "version"}
+    return data
+
+
+def _npm_deps_changed(prev_sha: str, target_tag: str, changed: list[str], repo_root: str) -> bool:
+    """Return True if npm manifests changed beyond a routine package version bump."""
+    for rel_path in ("package.json", "package-lock.json", "web/package.json"):
+        if rel_path not in changed:
+            continue
+        before = _manifest_without_version(prev_sha, rel_path, repo_root)
+        after = _manifest_without_version(target_tag, rel_path, repo_root)
+        if before is None or after is None or before != after:
+            return True
+    return False
+
+
 # --- git & environment helpers ---
 
 
@@ -390,10 +421,8 @@ class Updater:
 
         diff = _run_git(["diff", "--name-only", f"{prev_sha}..{tag}"], self._repo_root, timeout=15)
         changed = [line.strip() for line in diff.stdout.splitlines() if line.strip()] if diff.returncode == 0 else []
-        web_changed = not changed or any(
-            p.startswith("web/") or p in ("package.json", "package-lock.json") for p in changed
-        )
-        deps_changed = any(p in ("package.json", "package-lock.json", "web/package.json") for p in changed)
+        deps_changed = bool(changed) and _npm_deps_changed(prev_sha, tag, changed, self._repo_root)
+        web_changed = not changed or deps_changed or any(p.startswith("web/") for p in changed)
         backend_changed = not changed or any(
             p.startswith(("pythagoras/", "channels/", "skills/")) for p in changed
         )
@@ -406,15 +435,21 @@ class Updater:
         try:
             if deps_changed:
                 self._log("Installing updated npm dependencies...")
+                has_lockfile = os.path.isfile(os.path.join(self._repo_root, "package-lock.json"))
+                npm_cmd = (
+                    ["npm", "ci", "--no-audit", "--no-fund"]
+                    if has_lockfile
+                    else ["npm", "install", "--no-package-lock", "--no-audit", "--no-fund"]
+                )
                 inst = subprocess.run(
-                    ["npm", "install"],
+                    npm_cmd,
                     cwd=self._repo_root,
                     capture_output=True,
                     text=True,
                     timeout=300,
                 )
                 if inst.returncode != 0:
-                    raise RuntimeError(inst.stderr.strip() or "npm install failed")
+                    raise RuntimeError(inst.stderr.strip() or "npm dependency install failed")
 
             if web_changed:
                 self._log("Building web frontend...")
@@ -433,7 +468,8 @@ class Updater:
             raise
 
         if not backend_changed:
-            self._log(f"Frontend-only update to {tag} complete — no restart needed.")
+            label = "Frontend-only update" if web_changed else "Update"
+            self._log(f"{label} to {tag} complete — no restart needed.")
             with self._lock:
                 self._state = "idle"
             return

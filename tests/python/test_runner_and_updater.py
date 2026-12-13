@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 # Ensure isolated DATA_DIR if this file is run standalone.
 _OWN_TMP: str | None = None
@@ -30,7 +31,9 @@ from pythagoras.runner_client import RunnerClient  # noqa: E402
 from pythagoras.session_manager import SessionManager  # noqa: E402
 from pythagoras.updater import (  # noqa: E402
     Updater,
+    _npm_deps_changed,
     compare_semver,
+    detect_mode,
     parse_semver,
     select_latest_tag,
 )
@@ -220,6 +223,38 @@ class RunnerPersistenceTestCase(unittest.TestCase):
 
 
 class SemverAndUpdaterTestCase(unittest.TestCase):
+    def _create_git_fixture(self, initial_files: dict[str, str], tag: str = "v0.1.0") -> tuple[str, str]:
+        tmp = tempfile.mkdtemp(prefix="pyt-git-upd-")
+        remote = os.path.join(tmp, "remote.git")
+        work = os.path.join(tmp, "work")
+        subprocess.run(["git", "init", "--bare", remote], check=True, capture_output=True)
+        subprocess.run(["git", "clone", remote, work], check=True, capture_output=True)
+        subprocess.run(["git", "-C", work, "config", "user.email", "test@example.com"], check=True)
+        subprocess.run(["git", "-C", work, "config", "user.name", "Test"], check=True)
+        self._commit_and_tag(work, initial_files, tag, push=True)
+        return tmp, work
+
+    def _commit_and_tag(self, work: str, files: dict[str, str], tag: str, *, push: bool = True) -> None:
+        for rel_path, content in files.items():
+            full = os.path.join(work, rel_path)
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "w", encoding="utf-8") as f:
+                f.write(content)
+        subprocess.run(["git", "-C", work, "add", "."], check=True)
+        subprocess.run(["git", "-C", work, "commit", "-m", tag], check=True, capture_output=True)
+        subprocess.run(["git", "-C", work, "tag", tag], check=True)
+        if push:
+            subprocess.run(["git", "-C", work, "push", "origin", "HEAD", "--tags"], check=True, capture_output=True)
+
+    def _wait_for_state(self, upd: Updater, targets: tuple[str, ...], timeout: float = 10.0) -> dict:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            st = upd.status()
+            if st["state"] in targets:
+                return st
+            time.sleep(0.05)
+        self.fail(f"Timed out waiting for state in {targets}; last status={upd.status()}")
+
     def test_semver_parsing_and_selection(self) -> None:
         self.assertEqual(parse_semver("v1.2.3"), (1, 2, 3, ""))
         self.assertEqual(parse_semver("v1.2.3-rc.1"), (1, 2, 3, "rc.1"))
@@ -234,29 +269,9 @@ class SemverAndUpdaterTestCase(unittest.TestCase):
         self.assertEqual(select_latest_tag(tags, include_prerelease=True), "v0.2.0-rc.1")
 
     def test_git_tag_check_and_apply_triggers_live_restart(self) -> None:
-        tmp = tempfile.mkdtemp(prefix=".tmp-pyt-git-upd-", dir=os.getcwd())
+        tmp, work = self._create_git_fixture({"pythagoras/mod.py": "VERSION = 1\n"}, "v0.1.0")
         try:
-            remote = os.path.join(tmp, "remote.git")
-            work = os.path.join(tmp, "work")
-            subprocess.run(["git", "init", "--bare", remote], check=True, capture_output=True)
-            subprocess.run(["git", "clone", remote, work], check=True, capture_output=True)
-            subprocess.run(["git", "-C", work, "config", "user.email", "test@example.com"], check=True)
-            subprocess.run(["git", "-C", work, "config", "user.name", "Test"], check=True)
-
-            os.makedirs(os.path.join(work, "pythagoras"), exist_ok=True)
-            with open(os.path.join(work, "pythagoras", "mod.py"), "w") as f:
-                f.write("VERSION = 1\n")
-            subprocess.run(["git", "-C", work, "add", "."], check=True)
-            subprocess.run(["git", "-C", work, "commit", "-m", "v0.1.0"], check=True, capture_output=True)
-            subprocess.run(["git", "-C", work, "tag", "v0.1.0"], check=True)
-            subprocess.run(["git", "-C", work, "push", "origin", "HEAD", "--tags"], check=True, capture_output=True)
-
-            # Create a second commit + tag v0.2.0 on the remote, then reset work back to v0.1.0.
-            with open(os.path.join(work, "pythagoras", "mod.py"), "w") as f:
-                f.write("VERSION = 2\n")
-            subprocess.run(["git", "-C", work, "commit", "-am", "v0.2.0"], check=True, capture_output=True)
-            subprocess.run(["git", "-C", work, "tag", "v0.2.0"], check=True)
-            subprocess.run(["git", "-C", work, "push", "origin", "HEAD", "--tags"], check=True, capture_output=True)
+            self._commit_and_tag(work, {"pythagoras/mod.py": "VERSION = 2\n"}, "v0.2.0")
             subprocess.run(["git", "-C", work, "checkout", "--quiet", "v0.1.0"], check=True)
             subprocess.run(["git", "-C", work, "tag", "-d", "v0.2.0"], check=True, capture_output=True)
 
@@ -273,6 +288,176 @@ class SemverAndUpdaterTestCase(unittest.TestCase):
             with open(os.path.join(work, "pythagoras", "mod.py")) as f:
                 self.assertIn("VERSION = 2", f.read())
         finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_git_version_bump_skips_npm_and_keeps_lockfile_clean(self) -> None:
+        pkg_v1 = json.dumps({"name": "pythagoras", "version": "0.1.0", "dependencies": {"a": "1.0.0"}})
+        lock_v1 = json.dumps({"name": "pythagoras", "version": "0.1.0", "lockfileVersion": 3, "packages": {"": {"version": "0.1.0"}}})
+        pkg_v2 = json.dumps({"name": "pythagoras", "version": "0.1.1", "dependencies": {"a": "1.0.0"}})
+        lock_v2 = json.dumps({"name": "pythagoras", "version": "0.1.1", "lockfileVersion": 3, "packages": {"": {"version": "0.1.1"}}})
+        tmp, work = self._create_git_fixture(
+            {"pythagoras/__init__.py": '__version__ = "0.1.0"\n', "package.json": pkg_v1, "package-lock.json": lock_v1},
+            "v0.1.0",
+        )
+        try:
+            self._commit_and_tag(
+                work,
+                {"pythagoras/__init__.py": '__version__ = "0.1.1"\n', "package.json": pkg_v2, "package-lock.json": lock_v2},
+                "v0.1.1",
+            )
+            subprocess.run(["git", "-C", work, "checkout", "--quiet", "v0.1.0"], check=True)
+            subprocess.run(["git", "-C", work, "tag", "-d", "v0.1.1"], check=True, capture_output=True)
+
+            restarted = threading.Event()
+            upd = Updater(repo_root=work, on_restart=restarted.set)
+            upd.check()
+            real_run = subprocess.run
+            npm_calls: list[list[str]] = []
+
+            def spy_run(cmd, *args, **kwargs):
+                if isinstance(cmd, list) and cmd and cmd[0] == "npm":
+                    npm_calls.append(cmd)
+                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+                return real_run(cmd, *args, **kwargs)
+
+            with mock.patch("pythagoras.updater.subprocess.run", side_effect=spy_run):
+                upd.start_update("v0.1.1")
+                self.assertTrue(restarted.wait(timeout=10.0))
+
+            self.assertFalse(_npm_deps_changed("v0.1.0", "v0.1.1", ["package.json", "package-lock.json"], work))
+            self.assertEqual(npm_calls, [])
+            dirty = subprocess.run(["git", "-C", work, "status", "--porcelain"], capture_output=True, text=True, check=True)
+            self.assertEqual(dirty.stdout.strip(), "")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_git_real_dep_change_runs_npm_ci_not_npm_install(self) -> None:
+        pkg_v1 = json.dumps({"name": "pythagoras", "version": "0.1.0", "dependencies": {"a": "1.0.0"}})
+        lock_v1 = json.dumps({"name": "pythagoras", "version": "0.1.0", "lockfileVersion": 3, "packages": {"": {"version": "0.1.0"}}})
+        pkg_v2 = json.dumps({"name": "pythagoras", "version": "0.2.0", "dependencies": {"a": "2.0.0"}})
+        lock_v2 = json.dumps({"name": "pythagoras", "version": "0.2.0", "lockfileVersion": 3, "packages": {"": {"version": "0.2.0"}}})
+        tmp, work = self._create_git_fixture({"package.json": pkg_v1, "package-lock.json": lock_v1}, "v0.1.0")
+        try:
+            self._commit_and_tag(work, {"package.json": pkg_v2, "package-lock.json": lock_v2}, "v0.2.0")
+            subprocess.run(["git", "-C", work, "checkout", "--quiet", "v0.1.0"], check=True)
+            subprocess.run(["git", "-C", work, "tag", "-d", "v0.2.0"], check=True, capture_output=True)
+
+            upd = Updater(repo_root=work)
+            upd.check()
+            real_run = subprocess.run
+            npm_calls: list[list[str]] = []
+
+            def spy_run(cmd, *args, **kwargs):
+                if isinstance(cmd, list) and cmd and cmd[0] == "npm":
+                    npm_calls.append(cmd)
+                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+                return real_run(cmd, *args, **kwargs)
+
+            with mock.patch("pythagoras.updater.subprocess.run", side_effect=spy_run):
+                upd.start_update("v0.2.0")
+                st = self._wait_for_state(upd, ("idle", "error"))
+
+            self.assertEqual(st["state"], "idle")
+            self.assertEqual(st["currentVersion"], "v0.2.0")
+            self.assertIn(["npm", "ci", "--no-audit", "--no-fund"], npm_calls)
+            self.assertIn(["npm", "run", "build", "-w", "@pythagoras/web"], npm_calls)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_git_docs_only_update_skips_restart(self) -> None:
+        tmp, work = self._create_git_fixture({"README.md": "hello\n"}, "v0.1.0")
+        try:
+            self._commit_and_tag(work, {"README.md": "hello v2\n"}, "v0.1.1")
+            subprocess.run(["git", "-C", work, "checkout", "--quiet", "v0.1.0"], check=True)
+            subprocess.run(["git", "-C", work, "tag", "-d", "v0.1.1"], check=True, capture_output=True)
+
+            restarted = threading.Event()
+            upd = Updater(repo_root=work, on_restart=restarted.set)
+            upd.check()
+            upd.start_update("v0.1.1")
+            st = self._wait_for_state(upd, ("idle", "error"))
+            self.assertEqual(st["state"], "idle")
+            self.assertEqual(st["currentVersion"], "v0.1.1")
+            self.assertFalse(st["updateAvailable"])
+            self.assertFalse(restarted.is_set())
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_git_dirty_tree_and_build_failure_rollback(self) -> None:
+        tmp, work = self._create_git_fixture({"web/src/a.ts": "export const v = 1;\n"}, "v0.1.0")
+        try:
+            self._commit_and_tag(work, {"web/src/a.ts": "export const v = 2;\n"}, "v0.2.0")
+            subprocess.run(["git", "-C", work, "checkout", "--quiet", "v0.1.0"], check=True)
+            subprocess.run(["git", "-C", work, "tag", "-d", "v0.2.0"], check=True, capture_output=True)
+
+            upd = Updater(repo_root=work)
+            upd.check()
+
+            # 1. Dirty tree is rejected cleanly.
+            with open(os.path.join(work, "web", "src", "a.ts"), "w") as f:
+                f.write("dirty\n")
+            upd.start_update("v0.2.0")
+            st = self._wait_for_state(upd, ("error",))
+            self.assertIn("uncommitted changes", st["lastError"])
+            subprocess.run(["git", "-C", work, "checkout", "--", "web/src/a.ts"], check=True)
+
+            # 2. Failed frontend build rolls checkout back to v0.1.0.
+            real_run = subprocess.run
+
+            def failing_build(cmd, *args, **kwargs):
+                if isinstance(cmd, list) and cmd[:3] == ["npm", "run", "build"]:
+                    return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="vite build exploded")
+                return real_run(cmd, *args, **kwargs)
+
+            with mock.patch("pythagoras.updater.subprocess.run", side_effect=failing_build):
+                upd.start_update("v0.2.0")
+                st2 = self._wait_for_state(upd, ("error",))
+
+            self.assertIn("vite build exploded", st2["lastError"])
+            with open(os.path.join(work, "web", "src", "a.ts")) as f:
+                self.assertIn("v = 1", f.read())
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_auto_apply_poll_loop_and_notify_fallback(self) -> None:
+        tmp_no_git = tempfile.mkdtemp(prefix="pyt-nogit-")
+        try:
+            with mock.patch("pythagoras.updater.docker_sock.docker_available", return_value=False):
+                self.assertEqual(detect_mode(tmp_no_git), "notify")
+        finally:
+            shutil.rmtree(tmp_no_git, ignore_errors=True)
+
+        class _FakeSessions:
+            runner_connected = True
+
+            @staticmethod
+            def active_session_ids() -> list[str]:
+                return ["sess-1"]
+
+        tmp, work = self._create_git_fixture({"pythagoras/mod.py": "VERSION = 1\n"}, "v0.1.0")
+        restarted = threading.Event()
+        upd = Updater(repo_root=work, session_manager=_FakeSessions(), on_restart=restarted.set)
+        try:
+            self._commit_and_tag(work, {"pythagoras/mod.py": "VERSION = 2\n"}, "v0.2.0")
+            subprocess.run(["git", "-C", work, "checkout", "--quiet", "v0.1.0"], check=True)
+            subprocess.run(["git", "-C", work, "tag", "-d", "v0.2.0"], check=True, capture_output=True)
+
+            upd.update_config({"enabled": True, "autoApply": True, "includePrerelease": False})
+            calls = {"n": 0}
+
+            def fake_wait(_t):
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    return False
+                upd._stop.set()
+                return True
+
+            with mock.patch.object(upd._stop, "wait", side_effect=fake_wait):
+                upd._poll_loop()
+
+            self.assertTrue(restarted.wait(timeout=10.0), "expected autoApply poll loop to trigger restart")
+        finally:
+            upd.update_config({"autoApply": False})
             shutil.rmtree(tmp, ignore_errors=True)
 
     def test_updater_http_api(self) -> None:
@@ -301,6 +486,7 @@ class SemverAndUpdaterTestCase(unittest.TestCase):
             self.assertEqual(body2["config"]["intervalMinutes"], 30)
             conn.close()
         finally:
+            upd.update_config({"autoApply": False, "intervalMinutes": 360})
             server.shutdown()
             server.server_close()
 
