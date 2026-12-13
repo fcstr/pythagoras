@@ -247,12 +247,16 @@ class RunnerServer:
         def on_stderr(chunk: str) -> None:
             text = chunk.strip()
             if text:
+                print(f"[runner:{session_id}] stderr: {text}", flush=True)
                 self._record(session_id, "stderr", {"text": text})
 
         def on_exit(code, _signal) -> None:
             with self._lock:
                 self._live.pop(session_id, None)
             self._stream.clear(session_id)
+            if code not in (0, None):
+                tail = getattr(client, "_stderr_tail", "").strip()
+                print(f"[runner:{session_id}] pi exited (code={code}) {tail}", flush=True)
             current = get_session(session_id)
             if current and current.get("status") == "running":
                 message = f"pi exited unexpectedly (code={code})"

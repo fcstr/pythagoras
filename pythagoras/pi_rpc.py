@@ -35,6 +35,8 @@ class PiRpcClient:
         self._lock = threading.Lock()
         self._write_lock = threading.Lock()
         self._listeners: dict[str, list[Callable]] = {"event": [], "stderr": [], "exit": [], "error": []}
+        self._stderr_tail = ""
+        self._stderr_done = threading.Event()
 
         assert child.stdout is not None and child.stdin is not None and child.stderr is not None
         self._stdout = child.stdout
@@ -92,20 +94,35 @@ class PiRpcClient:
                 chunk = self._read_chunk(self._stderr)
                 if not chunk:
                     break
-                self._emit("stderr", chunk.decode("utf-8", "replace"))
+                text = chunk.decode("utf-8", "replace")
+                with self._lock:
+                    self._stderr_tail = (self._stderr_tail + text)[-4096:]
+                self._emit("stderr", text)
         except (OSError, ValueError):
             pass
+        finally:
+            self._stderr_done.set()
 
     def _wait_loop(self) -> None:
         code = self._child.wait()
+        # Give _stderr_loop a brief moment to flush the final error line before
+        # rejecting pending RPC calls so the caller sees why pi exited.
+        self._stderr_done.wait(0.2)
         with self._lock:
             already = self._closed
             self._closed = True
             pending = list(self._pending.values())
             self._pending.clear()
+            tail = self._stderr_tail.strip()
+        msg = f"pi exited (code={code}) before replying"
+        if tail:
+            # Keep the last few lines concise for UI/API error messages.
+            excerpt = " | ".join(line.strip() for line in tail.splitlines()[-5:] if line.strip())
+            if excerpt:
+                msg = f"{msg}: {excerpt}"
         for p in pending:
             p["timer"].cancel()
-            p["reject"](PiError(f"pi exited (code={code}) before replying"))
+            p["reject"](PiError(msg))
         if not already:
             self._emit("exit", code, None)
 
