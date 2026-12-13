@@ -7,8 +7,8 @@ VPN rather than on a public address.
 ## Docker Compose
 
 ```bash
-git clone https://github.com/thecodacus/Pythagoras.git
-cd Pythagoras
+git clone https://github.com/fcstr/pythagoras.git
+cd pythagoras
 ```
 
 Create a `.env` next to `docker-compose.yml`:
@@ -151,11 +151,10 @@ npm run docs
 `.github/workflows/docs.yml` builds and deploys them to GitHub Pages on every
 push to `main` that touches `docs/`, `channels/` or the workflow itself.
 
-The workflow turns Pages on itself the first time it runs — `configure-pages`
-is given `enablement: true` and the permission to use it — so a fork publishes
-without anyone opening the settings screen. If your organisation restricts who
-may enable Pages, do it once by hand instead: **Settings → Pages → Source →
-GitHub Actions**.
+Enable GitHub Pages once by hand in the repository settings: **Settings → Pages →
+Source → GitHub Actions**. Until Pages is enabled with **GitHub Actions** as
+its source, `.github/workflows/docs.yml` still runs `npm run docs:build` to
+verify the site builds and cleanly skips the deploy step.
 
 The site is served from `/pythagoras/`, so `base` is set to match. On a custom
 domain, where the site sits at the root, override it:

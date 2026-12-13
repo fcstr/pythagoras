@@ -1,9 +1,10 @@
 # pi requires Node >= 22.19
 FROM node:22-slim AS build
 WORKDIR /app
-COPY package.json package-lock.json* ./
+COPY package.json package-lock.json ./
 COPY web/package.json web/
-RUN npm install
+COPY docs/package.json docs/
+RUN npm ci
 COPY web web
 RUN npm run build -w @pythagoras/web
 
