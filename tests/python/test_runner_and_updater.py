@@ -23,6 +23,7 @@ if "DATA_DIR" not in os.environ:
 
 from pythagoras.api_updater import updater_routes  # noqa: E402
 from pythagoras.db import create_session, events_since, get_session  # noqa: E402
+from pythagoras.executors import _pi_args, apply_initial_model  # noqa: E402
 from pythagoras.httpd import App, make_server  # noqa: E402
 from pythagoras.runner import RunnerServer  # noqa: E402
 from pythagoras.runner_client import RunnerClient  # noqa: E402
@@ -170,6 +171,52 @@ class RunnerPersistenceTestCase(unittest.TestCase):
             self.assertTrue(any(r.get("type") == "agent_settled" for r in received_by_mgr2))
         finally:
             mgr2.shutdown()
+
+    def test_offline_provider_falls_back_and_allows_model_switch(self) -> None:
+        # CLI args must never pass --provider/--model, because an offline local
+        # provider (e.g. llama-server) causes pi to exit(1) before RPC starts.
+        args = _pi_args(
+            {"provider": "llama-server=http://10.0.0.157:8080", "model": "qwen4-35b"},
+            "/tmp/sess",
+        )
+        self.assertEqual(args, ["--mode", "rpc", "--session-dir", "/tmp/sess"])
+
+        # Simulate pi rejecting the offline local model on initial set_model,
+        # while staying alive so switching to Gemini succeeds.
+        class _FallbackFakePi(_FakePiClient):
+            def __init__(self) -> None:
+                super().__init__()
+                self.current = {"provider": "google-ai-ultra", "id": "gemini-4-neon"}
+
+            def send(self, type_: str, params=None, timeout_ms: int = 30_000) -> dict:
+                self.commands_received.append((type_, params))
+                if type_ == "set_model":
+                    prov = (params or {}).get("provider")
+                    mid = (params or {}).get("modelId")
+                    if prov == "llama-server=http://10.0.0.157:8080":
+                        return {"type": "response", "success": False, "error": f"Model not found: {prov}/{mid}"}
+                    self.current = {"provider": prov, "id": mid}
+                    return {"type": "response", "success": True, "data": self.current}
+                if type_ == "get_state":
+                    return {"type": "response", "success": True, "data": {"model": self.current}}
+                return {"type": "response", "success": True, "data": {}}
+
+        fake = _FallbackFakePi()
+        apply_initial_model(
+            fake,
+            {
+                "provider": "llama-server=http://10.0.0.157:8080",
+                "model": "qwen4-35b",
+                "thinkingLevel": "medium",
+            },
+            label="test",
+        )
+        # Process stayed alive on fallback model, and switching to google succeeds.
+        self.assertTrue(fake.running)
+        self.assertEqual(fake.current["provider"], "google-ai-ultra")
+        res = fake.send("set_model", {"provider": "google", "modelId": "gemini-3.5-flash"})
+        self.assertTrue(res["success"])
+        self.assertEqual(fake.current, {"provider": "google", "id": "gemini-3.5-flash"})
 
 
 class SemverAndUpdaterTestCase(unittest.TestCase):

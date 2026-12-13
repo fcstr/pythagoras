@@ -30,7 +30,7 @@ from .db import (
     mark_orphaned_sessions_interrupted,
     update_session,
 )
-from .executors import EXECUTOR_KIND, build_executor
+from .executors import EXECUTOR_KIND, apply_initial_model, build_executor
 from .live_events import LiveEvents
 from .pi_rpc import PiError
 
@@ -271,8 +271,11 @@ class RunnerServer:
         client.on("stderr", on_stderr)
         client.on("exit", on_exit)
 
-        with self._lock:
-            self._live[session_id] = {"client": client, "executor": executor}
+        apply_initial_model(client, opts, label=f"runner:{session_id}")
+
+        if client.running:
+            with self._lock:
+                self._live[session_id] = {"client": client, "executor": executor}
         return {
             "sessionId": session_id,
             "running": client.running,
