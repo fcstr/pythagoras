@@ -98,7 +98,9 @@ test("updates panel checks tags, saves policy, recovers from error, and reloads 
   await expect(page.getByText("v0.1.1 available")).toBeVisible();
   await expect(page.getByRole("button", { name: "Update to v0.1.1" })).toBeVisible();
 
-  await page.getByLabel("Auto-apply updates").check();
+  const autoApply = page.getByLabel("Auto-apply updates");
+  await autoApply.click();
+  await expect(autoApply).toBeChecked();
   await expect.poll(() => savedPatches.at(-1)?.autoApply).toBe(true);
 
   // Error path: reconnecting must clear when state moves to "error".

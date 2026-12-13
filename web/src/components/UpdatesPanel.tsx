@@ -68,12 +68,15 @@ export function UpdatesPanel({ onError }: { onError: (msg: string | null) => voi
   };
 
   const saveConfig = async (patch: Partial<UpdaterConfig>) => {
+    const prev = status;
+    setStatus((cur) => (cur ? { ...cur, config: { ...cur.config, ...patch } } : cur));
     setSaving(true);
     onError(null);
     try {
       const res = await api.saveUpdaterConfig(patch);
       setStatus(res.status);
     } catch (e) {
+      if (prev) setStatus(prev);
       onError(e instanceof Error ? e.message : String(e));
     } finally {
       setSaving(false);
