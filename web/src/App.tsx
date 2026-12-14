@@ -5,7 +5,7 @@ import { api, type PortalEvent, type Session, type SessionStatus } from "./api";
 import { Sidebar } from "./components/Sidebar";
 import { Chat } from "./components/Chat";
 import { Login } from "./components/Login";
-import { ConfigModal } from "./components/ConfigModal";
+import { ConfigModal, type Tab } from "./components/ConfigModal";
 import { ExtensionDialog, type UiRequest } from "./components/ExtensionDialog";
 import { SessionsPage } from "./components/SessionsPage";
 import { ProjectsPage } from "./components/ProjectsPage";
@@ -17,7 +17,6 @@ import { ThemeSwitcher } from "./components/ThemeSwitcher";
 import { usePlaces } from "./use-session-folders";
 
 // Legacy routes ("session", "global") still resolve — old links stay valid.
-type Tab = "general" | "extensions" | "advanced";
 const LEGACY_TABS: Record<string, Tab> = { session: "general", global: "general" };
 
 export default function App() {
@@ -338,7 +337,12 @@ function Shell({
         ) : active ? (
           <Chat
             session={active}
+            parentSession={
+              active.parent_id ? (sessions.find((s) => s.id === active.parent_id) ?? null) : null
+            }
+            agents={places?.agents}
             events={events}
+            onOpenSession={(id) => navigate(`/s/${id}`)}
             hasEarlier={moreBefore}
             loadingEarlier={loadingBefore}
             onLoadEarlier={async () => {

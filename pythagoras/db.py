@@ -41,7 +41,10 @@ CREATE TABLE IF NOT EXISTS sessions (
   channel_slug TEXT,
   channel_key TEXT,
   routine_slug TEXT,
-  agent_id TEXT
+  agent_id TEXT,
+  parent_id TEXT,
+  listed INTEGER NOT NULL DEFAULT 1,
+  creator TEXT
 );
 -- The index on (channel_id, channel_key) is created in migrate(), not here.
 -- CREATE TABLE IF NOT EXISTS is a no-op against an existing table, so on an
@@ -301,6 +304,13 @@ def _migrate(d: sqlite3.Connection) -> None:
         d.execute("ALTER TABLE sessions ADD COLUMN routine_slug TEXT")
     if "agent_id" not in names:
         d.execute("ALTER TABLE sessions ADD COLUMN agent_id TEXT")
+    if "parent_id" not in names:
+        d.execute("ALTER TABLE sessions ADD COLUMN parent_id TEXT")
+    if "listed" not in names:
+        d.execute("ALTER TABLE sessions ADD COLUMN listed INTEGER NOT NULL DEFAULT 1")
+    if "creator" not in names:
+        d.execute("ALTER TABLE sessions ADD COLUMN creator TEXT")
+    d.execute("CREATE INDEX IF NOT EXISTS idx_sessions_parent ON sessions(parent_id)")
     # The key already carries its channel's slug, so it is unique on its own.
     d.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_channel_key "
@@ -363,8 +373,15 @@ def _migrate(d: sqlite3.Connection) -> None:
 def create_session(row: dict) -> None:
     with _db_lock:
         get_db().execute(
-            "INSERT INTO sessions (id, title, workspace, executor, kind, channel_slug, channel_key, routine_slug, auto_title, agent_id)"
-            " VALUES (:id, :title, :workspace, :executor, :kind, :channel_slug, :channel_key, :routine_slug, :auto_title, :agent_id)",
+            "INSERT INTO sessions ("
+            "id, title, workspace, executor, kind, channel_slug, channel_key, "
+            "routine_slug, auto_title, agent_id, parent_id, listed, creator, "
+            "provider, model, thinking_level, role, last_person_key"
+            ") VALUES ("
+            ":id, :title, :workspace, :executor, :kind, :channel_slug, :channel_key, "
+            ":routine_slug, :auto_title, :agent_id, :parent_id, :listed, :creator, "
+            ":provider, :model, :thinking_level, :role, :last_person_key"
+            ")",
             {
                 "kind": "task",
                 "auto_title": 0,
@@ -372,6 +389,14 @@ def create_session(row: dict) -> None:
                 "channel_key": None,
                 "routine_slug": None,
                 "agent_id": None,
+                "parent_id": None,
+                "listed": 1,
+                "creator": None,
+                "provider": None,
+                "model": None,
+                "thinking_level": None,
+                "role": "primary",
+                "last_person_key": None,
                 **row,
             },
         )
@@ -384,11 +409,20 @@ def list_all_sessions() -> list[dict]:
 
 
 def list_sessions() -> list[dict]:
-    """The sessions you create yourself. Agent sessions have their own tab."""
+    """Listed task sessions (including kept child chats so the UI can nest them)."""
     # Pinned first, then most recently touched — the order the sidebar shows.
     with _db_lock:
         return _rows(get_db().execute(
-            "SELECT * FROM sessions WHERE kind = 'task' ORDER BY pinned DESC, updated_at DESC"
+            "SELECT * FROM sessions WHERE kind = 'task' AND listed = 1 ORDER BY pinned DESC, updated_at DESC"
+        ))
+
+
+def list_child_sessions(parent_id: str) -> list[dict]:
+    """All child sessions of `parent_id` (listed and unlisted), newest first."""
+    with _db_lock:
+        return _rows(get_db().execute(
+            "SELECT * FROM sessions WHERE parent_id = ? ORDER BY created_at DESC, rowid DESC",
+            (parent_id,),
         ))
 
 
@@ -438,7 +472,7 @@ def get_session(session_id: str) -> Optional[dict]:
 
 _UPDATABLE = (
     "title", "status", "last_error", "provider", "model",
-    "thinking_level", "pinned", "auto_title", "pi_session_file", "agent_id",
+    "thinking_level", "pinned", "auto_title", "pi_session_file", "agent_id", "listed",
 )
 
 
@@ -458,30 +492,39 @@ def update_session(session_id: str, fields: dict) -> None:
         )
 
 
-def delete_session(session_id: str) -> None:
-    with _db_lock:
-        d = get_db()
-        d.execute("DELETE FROM canvases WHERE session_id = ?", (session_id,))
-        d.execute("DELETE FROM events WHERE session_id = ?", (session_id,))
-        d.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+def delete_session(session_id: str) -> list[str]:
+    """Delete a session and any child sessions atomically; returns all deleted session ids."""
+    return delete_sessions([session_id])
 
 
-def delete_sessions(session_ids: list[str]) -> None:
-    """Delete multiple sessions and their rows atomically."""
+def delete_sessions(session_ids: list[str]) -> list[str]:
+    """Delete multiple sessions (and their child sessions) atomically; returns all deleted ids."""
     if not session_ids:
-        return
+        return []
     with _db_lock:
         d = get_db()
+        all_ids: list[str] = []
+        seen: set[str] = set()
+        for sid in session_ids:
+            if sid not in seen:
+                seen.add(sid)
+                all_ids.append(sid)
+            for row in d.execute("SELECT id FROM sessions WHERE parent_id = ?", (sid,)).fetchall():
+                cid = row[0]
+                if cid not in seen:
+                    seen.add(cid)
+                    all_ids.append(cid)
         d.execute("BEGIN")
         try:
-            for session_id in session_ids:
-                d.execute("DELETE FROM canvases WHERE session_id = ?", (session_id,))
-                d.execute("DELETE FROM events WHERE session_id = ?", (session_id,))
-                d.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+            for sid in all_ids:
+                d.execute("DELETE FROM canvases WHERE session_id = ?", (sid,))
+                d.execute("DELETE FROM events WHERE session_id = ?", (sid,))
+                d.execute("DELETE FROM sessions WHERE id = ?", (sid,))
             d.execute("COMMIT")
         except Exception:
             d.execute("ROLLBACK")
             raise
+        return all_ids
 
 
 _ISO_ZONE = re.compile(r"[Zz]|[+-]\d\d:?\d\d$")

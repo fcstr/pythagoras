@@ -21,6 +21,7 @@ from .projects import (
     write_instructions,
 )
 from .session_manager import sessions
+from .subagents import subagents
 
 _PROJECT_STATUS = {"invalid": 400, "missing": 404, "exists": 409}
 
@@ -155,12 +156,13 @@ def projects_routes(app: App, workspace_root: Union[str, Callable[[], str]]) -> 
             # (most likely to fail on permissions/busy mounts), then delete DB rows
             # atomically together, and finally remove pi's conversation files.
             for chat in chats:
+                subagents.stop_children_of(chat["id"])
                 sessions.stop(chat["id"])
             delete_project_folder(root, project["name"])
-            delete_sessions([chat["id"] for chat in chats])
-            for chat in chats:
+            deleted_ids = delete_sessions([chat["id"] for chat in chats])
+            for sid in deleted_ids:
                 try:
-                    sessions.remove_files(chat["id"])
+                    sessions.remove_files(sid)
                 except Exception:
                     pass
             return {"ok": True, "sessionsDeleted": len(chats)}

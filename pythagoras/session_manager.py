@@ -81,6 +81,8 @@ EPHEMERAL_EVENTS = {
     # Prefill progress: a hundred rows per long prompt, and meaningless once the
     # answer has arrived. Delivered to whoever is watching, never stored.
     "portal_prefill",
+    # Live subagent status transitions pushed to the parent chat's SSE listeners.
+    "subagent_update",
 }
 
 SETTLE_TIMEOUT_MS = 15 * 60_000
@@ -327,6 +329,7 @@ class SessionManager:
         from .agents import resolve_session_agent
         from .api_agents import INTERNAL_TOKEN
         from .executors import has_real_gemini_key, has_real_openrouter_key
+        from .subagents import subagents
 
         settings = get_settings()
         provider = session.get("provider") or settings.get("provider")
@@ -338,6 +341,12 @@ class SessionManager:
 
         owner_agent = resolve_session_agent(session)
         portal_port = int(os.environ.get("PORT", "3000"))
+        sub_cfg = subagents.get_config()
+        can_subagent = (
+            bool(sub_cfg.get("enabled"))
+            and not session.get("parent_id")
+            and (session.get("kind") or "task") in ("task", "agent")
+        )
 
         launch_opts = {
             "sessionId": session_id,
@@ -347,6 +356,9 @@ class SessionManager:
             "sessionKind": session.get("kind") or "task",
             "internalUrl": f"http://127.0.0.1:{portal_port}",
             "internalToken": INTERNAL_TOKEN,
+            "subagentEnabled": can_subagent,
+            "subagentMode": sub_cfg.get("mode", "background"),
+            "subagentMaxParallel": sub_cfg.get("maxParallel", 3),
             "provider": provider,
             "model": model,
             "thinkingLevel": session.get("thinking_level") or settings.get("thinkingLevel"),

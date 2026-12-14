@@ -7,6 +7,7 @@ import {
   LuDownload,
   LuExternalLink,
   LuFileJson,
+  LuGitFork,
   LuPlug,
   LuPuzzle,
   LuRadio,
@@ -25,11 +26,13 @@ import { McpPanel } from "./McpPanel";
 import { KeepRecent, formatTokens, useKeepRecentSave } from "./KeepRecent";
 import { PeoplePanel } from "./PeoplePanel";
 import { PortalExtensions } from "./PortalExtensions";
+import { SubagentSettingsPanel } from "./SubagentSettingsPanel";
 import { UpdatesPanel } from "./UpdatesPanel";
 import { Modal } from "./Modal";
 
 export type Tab =
   | "general"
+  | "subagents"
   | "channels"
   | "people"
   | "add-ons"
@@ -48,6 +51,12 @@ const TABS: { id: Tab; label: string; icon: ReactNode; hint: string }[] = [
     label: "General",
     icon: <LuSlidersHorizontal />,
     hint: "Defaults applied to new sessions",
+  },
+  {
+    id: "subagents",
+    label: "Swarm",
+    icon: <LuGitFork />,
+    hint: "Parallel subagents, concurrency limits, and child-chat behavior",
   },
   {
     id: "channels",
@@ -171,6 +180,7 @@ export function ConfigModal({
       )}
 
       {nav.kind === "tab" && nav.id === "general" && <GeneralPanel onError={setError} />}
+      {nav.kind === "tab" && nav.id === "subagents" && <SubagentSettingsPanel onError={setError} />}
       {nav.kind === "tab" && nav.id === "channels" && <ChannelsPanel onError={setError} />}
       {nav.kind === "tab" && nav.id === "people" && <PeoplePanel onError={setError} />}
       {nav.kind === "tab" && nav.id === "add-ons" && <PortalExtensions onError={setError} />}

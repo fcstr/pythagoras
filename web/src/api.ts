@@ -19,6 +19,48 @@ export interface Session {
   kind?: "task" | "agent" | "routine" | "heartbeat";
   /** Which agent owns this session's identity and memory. */
   agent_id?: string | null;
+  /** Parent chat id for subagent child chats (null for top-level chats). */
+  parent_id?: string | null;
+  /** Whether shown in the sidebar list. */
+  listed?: boolean;
+  /** Who created this chat (e.g. "subagent"). */
+  creator?: string | null;
+}
+
+export type SubagentStatus = "queued" | "running" | "done" | "stopped" | "error";
+
+export interface SubagentItem {
+  id: string;
+  parentId: string;
+  title: string;
+  task: string;
+  agentId: string;
+  agentName: string;
+  model: string | null;
+  status: SubagentStatus;
+  background: boolean;
+  queuedAt: string | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+  waitedMs: number;
+  answer: string;
+  error: string | null;
+  listed?: boolean;
+  updatedAt?: string | null;
+}
+
+export interface SubagentPool {
+  running: number;
+  queued: number;
+  maxParallel: number;
+}
+
+export interface SubagentConfig {
+  enabled: boolean;
+  mode: "background" | "interrupt";
+  maxParallel: number;
+  keepChats: boolean;
+  model: string;
 }
 
 /** A set of instructions the agent pulls in when the description matches. */
@@ -559,6 +601,42 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify({ pinned }),
     }),
+
+  subagentConfig: () =>
+    json<{ config: SubagentConfig; pool: SubagentPool }>("/api/subagents/config"),
+  setSubagentConfig: (patch: Partial<SubagentConfig>) =>
+    json<{ config: SubagentConfig; pool: SubagentPool }>("/api/subagents/config", {
+      method: "PUT",
+      body: JSON.stringify(patch),
+    }),
+  sessionSubagents: (sessionId: string) =>
+    json<{ subagents: SubagentItem[]; pool: SubagentPool; config: SubagentConfig }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/subagents`
+    ),
+  spawnSubagent: (
+    sessionId: string,
+    input: {
+      task: string;
+      title?: string;
+      agentId?: string;
+      model?: string;
+      background?: boolean;
+    }
+  ) =>
+    json<SubagentItem & { pool: SubagentPool; message: string }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/subagents`,
+      { method: "POST", body: JSON.stringify(input) }
+    ),
+  messageSubagent: (sessionId: string, childId: string, message: string) =>
+    json<SubagentItem & { pool: SubagentPool; steered?: boolean; message: string }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/subagents/${encodeURIComponent(childId)}/message`,
+      { method: "POST", body: JSON.stringify({ message }) }
+    ),
+  stopSubagent: (sessionId: string, childId: string) =>
+    json<{ ok: true; id: string; status: SubagentStatus; pool: SubagentPool }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/subagents/${encodeURIComponent(childId)}/stop`,
+      { method: "POST" }
+    ),
 
   abort: (id: string) => json<{ ok: true }>(`/api/sessions/${id}/abort`, { method: "POST" }),
 

@@ -4,7 +4,9 @@ import { ThemeSwitcher } from "./ThemeSwitcher";
 import { ChatsHeading, FolderTree } from "./FolderTree";
 import {
   LuBot,
+  LuChevronRight,
   LuClock,
+  LuCornerDownRight,
   LuFolderKanban,
   LuGlobe,
   LuMessagesSquare,
@@ -116,8 +118,36 @@ export function Sidebar({
     }
   };
 
-  const pinned = sessions.filter((s) => s.pinned);
-  const recents = sessions.filter((s) => !s.pinned);
+  // Separate top-level chats from child sub-chats (nested collapsible under their parent).
+  const { topSessions, childrenByParent } = useMemo(() => {
+    const byParent = new Map<string, Session[]>();
+    const top: Session[] = [];
+    const ids = new Set(sessions.map((s) => s.id));
+    for (const s of sessions) {
+      if (s.parent_id && ids.has(s.parent_id)) {
+        const list = byParent.get(s.parent_id) ?? [];
+        list.push(s);
+        byParent.set(s.parent_id, list);
+      } else {
+        top.push(s);
+      }
+    }
+    return { topSessions: top, childrenByParent: byParent };
+  }, [sessions]);
+
+  const [expandedParents, setExpandedParents] = useState<Record<string, boolean>>({});
+  const activeParentId = useMemo(
+    () => (activeId ? (sessions.find((s) => s.id === activeId)?.parent_id ?? null) : null),
+    [sessions, activeId],
+  );
+  useEffect(() => {
+    if (activeParentId) {
+      setExpandedParents((prev) => (prev[activeParentId] ? prev : { ...prev, [activeParentId]: true }));
+    }
+  }, [activeParentId]);
+
+  const pinned = topSessions.filter((s) => s.pinned);
+  const recents = topSessions.filter((s) => !s.pinned);
   const shownRecents = recents.slice(0, RECENTS_LIMIT);
 
   const { grouping, sort, order, setGrouping, setSort, move } = useFolderPrefs();
@@ -128,11 +158,14 @@ export function Sidebar({
   );
   const openFolders = useOpenFolders("sidebarOpenFolders", (k) => k === HOME, false, existingKeys);
 
-  // If the active chat lives inside a collapsed folder, expand that folder so the selection is visible.
+  // If the active chat (or its parent) lives inside a collapsed folder, expand that folder.
+  const highlightId = activeParentId ?? activeId;
   const activeFolderKey = useMemo(
     () =>
-      activeId ? (folders.find((f) => f.sessions.some((s) => s.id === activeId))?.key ?? null) : null,
-    [folders, activeId],
+      highlightId
+        ? (folders.find((f) => f.sessions.some((s) => s.id === highlightId))?.key ?? null)
+        : null,
+    [folders, highlightId],
   );
   useEffect(() => {
     if (activeFolderKey) openFolders.set(activeFolderKey, true);
@@ -142,18 +175,47 @@ export function Sidebar({
 
   const showFolders = Boolean(places) && grouping === "folders";
 
-  const item = (s: Session, showPath = true) => (
-    <SessionItem
-      key={s.id}
-      session={s}
-      active={activeId === s.id}
-      showPath={showPath}
-      onSelect={() => onSelect(s.id)}
-      onRename={onRename}
-      onDelete={onDelete}
-      onPin={onPin}
-    />
-  );
+  const item = (s: Session, showPath = true) => {
+    const kids = childrenByParent.get(s.id) ?? [];
+    const expanded = Boolean(expandedParents[s.id]);
+    const runningKids = kids.filter((k) => k.status === "running").length;
+    return (
+      <div key={s.id}>
+        <SessionItem
+          session={s}
+          active={activeId === s.id}
+          showPath={showPath}
+          childCount={kids.length}
+          runningChildCount={runningKids}
+          childrenExpanded={expanded}
+          onToggleChildren={() =>
+            setExpandedParents((prev) => ({ ...prev, [s.id]: !prev[s.id] }))
+          }
+          onSelect={() => onSelect(s.id)}
+          onRename={onRename}
+          onDelete={onDelete}
+          onPin={onPin}
+        />
+        {kids.length > 0 && expanded && (
+          <div className="mb-1 ml-3 border-l border-line pl-1.5">
+            {kids.map((child) => (
+              <SessionItem
+                key={child.id}
+                session={child}
+                active={activeId === child.id}
+                showPath={false}
+                isChild
+                onSelect={() => onSelect(child.id)}
+                onRename={onRename}
+                onDelete={onDelete}
+                onPin={onPin}
+              />
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <aside
@@ -425,6 +487,11 @@ function SessionItem({
   session: s,
   active,
   showPath,
+  isChild = false,
+  childCount = 0,
+  runningChildCount = 0,
+  childrenExpanded = false,
+  onToggleChildren,
   onSelect,
   onRename,
   onDelete,
@@ -433,6 +500,11 @@ function SessionItem({
   session: Session;
   active: boolean;
   showPath: boolean;
+  isChild?: boolean;
+  childCount?: number;
+  runningChildCount?: number;
+  childrenExpanded?: boolean;
+  onToggleChildren?: () => void;
   onSelect: () => void;
   onRename: (id: string, title: string) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
@@ -461,6 +533,9 @@ function SessionItem({
         }`}
       >
         <div className="flex items-center gap-2">
+          {isChild && (
+            <LuCornerDownRight aria-hidden className="h-3 w-3 shrink-0 text-fg-faint" />
+          )}
           <span
             className={`h-2 w-2 shrink-0 rounded-full ${STATUS_STYLE[s.status]}`}
             title={STATUS_LABEL[s.status]}
@@ -485,7 +560,7 @@ function SessionItem({
             />
           ) : (
             <span
-              className="truncate text-sm text-fg"
+              className={`truncate ${isChild ? "text-xs text-fg-muted" : "text-sm text-fg"}`}
               onDoubleClick={(e) => {
                 e.stopPropagation();
                 setDraftTitle(s.title);
@@ -497,17 +572,19 @@ function SessionItem({
           )}
 
           <div className="ml-auto hidden shrink-0 items-center gap-0.5 group-hover:flex">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                void onPin(s.id, !s.pinned);
-              }}
-              className="rounded p-1 text-fg-subtle hover:text-accent"
-              title={s.pinned ? "Unpin" : "Pin"}
-            >
-              {s.pinned ? <LuPinOff className="h-3 w-3" /> : <LuPin className="h-3 w-3" />}
-            </button>
+            {!isChild && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void onPin(s.id, !s.pinned);
+                }}
+                className="rounded p-1 text-fg-subtle hover:text-accent"
+                title={s.pinned ? "Unpin" : "Pin"}
+              >
+                {s.pinned ? <LuPinOff className="h-3 w-3" /> : <LuPin className="h-3 w-3" />}
+              </button>
+            )}
             <button
               type="button"
               onClick={(e) => {
@@ -521,6 +598,29 @@ function SessionItem({
             </button>
           </div>
         </div>
+        {childCount > 0 && onToggleChildren && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleChildren();
+            }}
+            className="mt-0.5 flex items-center gap-1 pl-4 text-[10px] text-fg-subtle hover:text-fg"
+          >
+            <LuChevronRight
+              aria-hidden
+              className={`h-2.5 w-2.5 transition-transform ${childrenExpanded ? "rotate-90" : ""}`}
+            />
+            <span>
+              {childCount} sub-chat{childCount === 1 ? "" : "s"}
+            </span>
+            {runningChildCount > 0 && (
+              <span className="rounded-full bg-accent/15 px-1.5 text-[9px] font-medium text-accent">
+                {runningChildCount} running
+              </span>
+            )}
+          </button>
+        )}
         {showPath && (
           <div
             className="truncate pl-4 text-left font-mono text-[10px] text-fg-subtle [direction:rtl]"

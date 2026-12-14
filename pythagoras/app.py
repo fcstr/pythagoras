@@ -26,6 +26,7 @@ from .api_people import people_routes
 from .api_projects import projects_routes
 from .api_routines import routines_routes
 from .api_skills import skills_routes
+from .api_subagents import internal_subagent_routes, subagent_routes
 from .api_terminal import terminal_routes
 from .api_updater import updater, updater_routes
 from .api_voice import start_maintenance as start_voice_maintenance, voice_routes
@@ -74,6 +75,7 @@ from .projects import NEW_CHAT_TITLE, is_within, title_from
 from .session_manager import sessions
 from .routine_supervisor import routine_supervisor
 from .slug import is_valid_slug, slugify
+from .subagents import subagents
 
 # WORKSPACE_ROOT is the new name; WORKSPACES_DIR still works for existing deploys.
 WORKSPACE_ROOT = os.path.abspath(
@@ -137,6 +139,7 @@ def build_app(web_dist: Optional[str] = None) -> App:
         })
 
     internal_agent_routes(app)
+    internal_subagent_routes(app)
 
     app.use("/api", require_auth)
 
@@ -262,8 +265,13 @@ def build_app(web_dist: Optional[str] = None) -> App:
     # --- sessions ---
 
     def to_api(s: dict) -> dict:
-        """SQLite stores pinned as 0/1; the API speaks booleans."""
-        return {**s, "pinned": bool(s.get("pinned")), "live": sessions.is_running(s["id"])}
+        """SQLite stores pinned/listed as 0/1; the API speaks booleans."""
+        return {
+            **s,
+            "pinned": bool(s.get("pinned")),
+            "listed": bool(s.get("listed", 1)),
+            "live": sessions.is_running(s["id"]),
+        }
 
     @app.get("/api/sessions")
     def sessions_get(req):
@@ -427,12 +435,14 @@ def build_app(web_dist: Optional[str] = None) -> App:
         session = get_session(req.params["id"])
         if not session:
             return error_response(404, "Not found")
+        subagents.stop_children_of(session["id"])
         sessions.stop(session["id"])
-        delete_session(session["id"])
-        try:
-            sessions.remove_files(session["id"])
-        except Exception:
-            pass
+        deleted_ids = delete_session(session["id"])
+        for sid in deleted_ids:
+            try:
+                sessions.remove_files(sid)
+            except Exception:
+                pass
         return {"ok": True}
 
     # --- prompting ---
@@ -839,6 +849,7 @@ def build_app(web_dist: Optional[str] = None) -> App:
     packages_routes(app)
     agents_routes(app)
     projects_routes(app, lambda: WORKSPACE_ROOT)
+    subagent_routes(app)
     extensions_routes(app)
     channels_routes(app)
     routines_routes(app)
