@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.3 (2026-12-14)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Other Changes
+* feat: add Home & Projects workspaces with folder-tree chat grouping by @fcstr in https://github.com/fcstr/pythagoras/pull/14
+* docs: fix dead links, update documentation, and add Archify diagrams by @fcstr in https://github.com/fcstr/pythagoras/pull/13
+
+
+**Full Changelog**: https://github.com/fcstr/pythagoras/compare/v0.1.2...v0.1.3
+
 ## 0.1.2 (2026-12-13)
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
