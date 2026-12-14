@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.4 (2026-12-14)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Other Changes
+* feat: add multi-agent support, autonomous heartbeat & activity, and routine timeouts by @fcstr in https://github.com/fcstr/pythagoras/pull/16
+* feat: add child chats and parallel subagent swarm engine by @fcstr in https://github.com/fcstr/pythagoras/pull/18
+
+
+**Full Changelog**: https://github.com/fcstr/pythagoras/compare/v0.1.3...v0.1.4
+
 ## 0.1.3 (2026-12-14)
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
