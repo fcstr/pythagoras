@@ -282,12 +282,27 @@ export interface PortalEvent {
   payload: any;
 }
 
+export class ApiError extends Error {
+  status: number;
+  code?: string;
+  data: Record<string, any>;
+  constructor(message: string, status: number, data: Record<string, any> = {}) {
+    super(message);
+    this.status = status;
+    this.code = typeof data.code === "string" ? data.code : undefined;
+    this.data = data;
+  }
+}
+
 async function json<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     ...init,
     headers: { "Content-Type": "application/json", ...init?.headers },
   });
-  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `HTTP ${res.status}`);
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as Record<string, any>;
+    throw new ApiError(body.error || `HTTP ${res.status}`, res.status, body);
+  }
   return res.json();
 }
 
@@ -882,6 +897,220 @@ export const api = {
       body: JSON.stringify(input ?? {}),
     }),
 
+  // --- Workspace Files panel ---
+
+  filesList: (sessionId: string, path = "") =>
+    json<WorkspaceDirListing>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/files?path=${encodeURIComponent(path)}`
+    ),
+  fileRead: (sessionId: string, path: string) =>
+    json<WorkspaceFileRead>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/file?path=${encodeURIComponent(path)}`
+    ),
+  fileWrite: (
+    sessionId: string,
+    path: string,
+    content: string,
+    opts?: { mtime?: number; create?: boolean }
+  ) =>
+    json<{ path: string; size: number; mtime: number }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/file?path=${encodeURIComponent(path)}`,
+      { method: "PUT", body: JSON.stringify({ content, ...opts }) }
+    ),
+  folderCreate: (sessionId: string, parentPath: string, name: string) =>
+    json<{ path: string }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/folder?path=${encodeURIComponent(parentPath)}`,
+      { method: "POST", body: JSON.stringify({ name }) }
+    ),
+  fileRename: (sessionId: string, path: string, name: string) =>
+    json<{ path: string }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/file?path=${encodeURIComponent(path)}`,
+      { method: "PATCH", body: JSON.stringify({ name }) }
+    ),
+  fileUnsaved: (sessionId: string, path: string) =>
+    json<{ unsaved: UnsavedGitWork | null }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/unsaved?path=${encodeURIComponent(path)}`
+    ),
+  fileDelete: (sessionId: string, path: string, discard = false) =>
+    json<{ ok: true; path: string }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/file?path=${encodeURIComponent(path)}${discard ? "&discard=1" : ""}`,
+      { method: "DELETE" }
+    ),
+  fileUploadRaw: async (sessionId: string, dirPath: string, relName: string, file: Blob) => {
+    const res = await fetch(
+      `/api/sessions/${encodeURIComponent(sessionId)}/upload?path=${encodeURIComponent(dirPath)}&name=${encodeURIComponent(relName)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: file,
+      }
+    );
+    if (!res.ok) {
+      const body = (await res.json().catch(() => ({}))) as Record<string, any>;
+      throw new ApiError(body.error || `HTTP ${res.status}`, res.status, body);
+    }
+    return res.json() as Promise<{ uploaded: string[]; errors: { path: string; error: string }[] }>;
+  },
+  fileUploadEmptyDirs: (sessionId: string, dirPath: string, emptyDirs: string[]) =>
+    json<{ uploaded: string[]; errors: { path: string; error: string }[] }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/upload?path=${encodeURIComponent(dirPath)}`,
+      { method: "POST", body: JSON.stringify({ files: [], emptyDirs }) }
+    ),
+  fileRawUrl: (sessionId: string, path: string, download = false) =>
+    `/api/sessions/${encodeURIComponent(sessionId)}/file?path=${encodeURIComponent(path)}&${download ? "download=1" : "raw=1"}`,
+  folderArchiveUrl: (sessionId: string, path = "") =>
+    `/api/sessions/${encodeURIComponent(sessionId)}/archive?path=${encodeURIComponent(path)}`,
+
+  // --- Git panel ---
+
+  gitRepos: (sessionId: string) =>
+    json<{ repos: GitRepoInfo[]; current: string }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/git/repos`
+    ),
+  gitInit: (sessionId: string, repo?: string) =>
+    json<GitStatus>(`/api/sessions/${encodeURIComponent(sessionId)}/git/init`, {
+      method: "POST",
+      body: JSON.stringify({ repo }),
+    }),
+  gitStatus: (sessionId: string, repo?: string) =>
+    json<GitStatus>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/git/status${repo ? `?repo=${encodeURIComponent(repo)}` : ""}`
+    ),
+  gitDiff: (
+    sessionId: string,
+    opts: { repo?: string; path?: string; staged?: boolean; commit?: string; base?: string; stash?: string }
+  ) => {
+    const q = new URLSearchParams();
+    if (opts.repo) q.set("repo", opts.repo);
+    if (opts.path) q.set("path", opts.path);
+    if (opts.staged) q.set("staged", "1");
+    if (opts.commit) q.set("commit", opts.commit);
+    if (opts.base) q.set("base", opts.base);
+    if (opts.stash) q.set("stash", opts.stash);
+    return json<GitDiffResult>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/git/diff?${q.toString()}`
+    );
+  },
+  gitStage: (sessionId: string, body: { repo?: string; paths?: string[]; all?: boolean }) =>
+    json<GitStatus>(`/api/sessions/${encodeURIComponent(sessionId)}/git/stage`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  gitUnstage: (sessionId: string, body: { repo?: string; paths?: string[]; all?: boolean }) =>
+    json<GitStatus>(`/api/sessions/${encodeURIComponent(sessionId)}/git/unstage`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  gitDiscard: (sessionId: string, body: { repo?: string; paths?: string[]; all?: boolean }) =>
+    json<GitStatus>(`/api/sessions/${encodeURIComponent(sessionId)}/git/discard`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  gitCommit: (
+    sessionId: string,
+    body: { repo?: string; message: string; amend?: boolean; stageAll?: boolean }
+  ) =>
+    json<{ output: string; status: GitStatus }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/git/commit`,
+      { method: "POST", body: JSON.stringify(body) }
+    ),
+  gitStash: (
+    sessionId: string,
+    body: { repo?: string; action: "push" | "apply" | "pop" | "drop"; ref?: string; message?: string }
+  ) =>
+    json<{ output: string; status: GitStatus }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/git/stash`,
+      { method: "POST", body: JSON.stringify(body) }
+    ),
+  gitOperation: (sessionId: string, body: { repo?: string; action: "continue" | "abort" }) =>
+    json<{ output: string; status: GitStatus }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/git/operation`,
+      { method: "POST", body: JSON.stringify(body) }
+    ),
+  gitFetch: (sessionId: string, repo?: string) =>
+    json<{ output: string; status: GitStatus }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/git/fetch`,
+      { method: "POST", body: JSON.stringify({ repo }) }
+    ),
+  gitPull: (sessionId: string, repo?: string) =>
+    json<{ output: string; status: GitStatus }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/git/pull`,
+      { method: "POST", body: JSON.stringify({ repo }) }
+    ),
+  gitPush: (sessionId: string, repo?: string) =>
+    json<{ output: string; status: GitStatus }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/git/push`,
+      { method: "POST", body: JSON.stringify({ repo }) }
+    ),
+  gitLog: (sessionId: string, opts?: { repo?: string; limit?: number; skip?: number }) => {
+    const q = new URLSearchParams();
+    if (opts?.repo) q.set("repo", opts.repo);
+    if (opts?.limit) q.set("limit", String(opts.limit));
+    if (opts?.skip) q.set("skip", String(opts.skip));
+    return json<{ commits: GitCommitSummary[]; more: boolean }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/git/log?${q.toString()}`
+    );
+  },
+  gitCommitDetail: (sessionId: string, hash: string, repo?: string) =>
+    json<GitCommitDetail>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/git/commit/${encodeURIComponent(hash)}${repo ? `?repo=${encodeURIComponent(repo)}` : ""}`
+    ),
+  gitCompare: (sessionId: string, opts?: { repo?: string; base?: string }) => {
+    const q = new URLSearchParams();
+    if (opts?.repo) q.set("repo", opts.repo);
+    if (opts?.base) q.set("base", opts.base);
+    return json<{ base: string; commits: GitCommitSummary[]; files: GitChangedFile[] }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/git/compare?${q.toString()}`
+    );
+  },
+  gitBranches: (sessionId: string, repo?: string) =>
+    json<GitBranchList>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/git/branches${repo ? `?repo=${encodeURIComponent(repo)}` : ""}`
+    ),
+  gitBranchAction: (
+    sessionId: string,
+    body: { repo?: string; action: "checkout" | "create" | "delete"; name: string; remote?: boolean; force?: boolean }
+  ) =>
+    json<{ branches: GitBranchList; status: GitStatus }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/git/branches`,
+      { method: "POST", body: JSON.stringify(body) }
+    ),
+  gitPrs: (sessionId: string, opts?: { repo?: string; state?: string }) => {
+    const q = new URLSearchParams();
+    if (opts?.repo) q.set("repo", opts.repo);
+    if (opts?.state) q.set("state", opts.state);
+    return json<GitPrList>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/git/prs?${q.toString()}`
+    );
+  },
+  gitPrDetail: (sessionId: string, number: number, repo?: string) =>
+    json<{ pr: GitPrDetail }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/git/prs/${number}${repo ? `?repo=${encodeURIComponent(repo)}` : ""}`
+    ),
+  gitCreatePr: (
+    sessionId: string,
+    body: { repo?: string; title: string; body?: string; base?: string; draft?: boolean }
+  ) =>
+    json<{ url: string }>(`/api/sessions/${encodeURIComponent(sessionId)}/git/prs`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  gitPrAction: (
+    sessionId: string,
+    number: number,
+    body: {
+      repo?: string;
+      action: "checkout" | "comment" | "approve" | "request-changes" | "merge";
+      body?: string;
+      method?: "squash" | "merge" | "rebase";
+      deleteBranch?: boolean;
+    }
+  ) =>
+    json<{ output: string; status: GitStatus }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/git/prs/${number}/action`,
+      { method: "POST", body: JSON.stringify(body) }
+    ),
+
   abort: (id: string) => json<{ ok: true }>(`/api/sessions/${id}/abort`, { method: "POST" }),
 
   /** Cheap: never starts pi. Stats are null when the session is not live. */
@@ -1354,4 +1583,137 @@ export interface KanbanBoardList {
   boards: KanbanBoardSummary[];
   chatBoardId?: string | null;
 }
+
+export interface WorkspaceEntry {
+  name: string;
+  type: "dir" | "file" | "link";
+  link?: boolean;
+  size: number;
+  mtime: number;
+}
+
+export interface WorkspaceDirListing {
+  path: string;
+  root: string;
+  entries: WorkspaceEntry[];
+  truncated: boolean;
+}
+
+export interface WorkspaceFileRead {
+  path: string;
+  binary: boolean;
+  tooLarge?: boolean;
+  image?: boolean;
+  size: number;
+  mtime: number;
+  content?: string;
+}
+
+export interface UnsavedGitWork {
+  changed: number;
+  unpushed: number;
+  stashes: number;
+}
+
+export interface GitRepoInfo {
+  path: string;
+  name: string;
+  branch: string;
+  isRoot: boolean;
+  uninitialized?: boolean;
+}
+
+export interface GitChangedFile {
+  path: string;
+  code: string;
+  origPath?: string;
+  untracked?: boolean;
+}
+
+export interface GitStash {
+  ref: string;
+  message: string;
+  date: string;
+}
+
+export interface GitStatus {
+  isRepo: boolean;
+  repo: string;
+  branch: string;
+  detached: boolean;
+  headShort: string;
+  upstream: string;
+  ahead: number;
+  behind: number;
+  hasRemote: boolean;
+  state: "normal" | "merge" | "rebase" | "cherry-pick" | "revert";
+  conflicts: GitChangedFile[];
+  staged: GitChangedFile[];
+  unstaged: GitChangedFile[];
+  stashes: GitStash[];
+  truncated?: boolean;
+}
+
+export interface GitDiffResult {
+  diff: string;
+  binary: boolean;
+  truncated: boolean;
+}
+
+export interface GitCommitSummary {
+  hash: string;
+  short: string;
+  subject: string;
+  author: string;
+  date: string;
+  isMerge?: boolean;
+}
+
+export interface GitCommitDetail extends GitCommitSummary {
+  body: string;
+  email: string;
+  files: GitChangedFile[];
+}
+
+export interface GitBranchList {
+  local: {
+    name: string;
+    current: boolean;
+    upstream: string;
+    gone: boolean;
+    track: string;
+    short: string;
+  }[];
+  remote: { name: string; short: string }[];
+}
+
+export interface GitPrSummary {
+  number: number;
+  title: string;
+  state: string;
+  isDraft?: boolean;
+  author?: { login?: string };
+  headRefName: string;
+  baseRefName: string;
+  updatedAt?: string;
+  url: string;
+  reviewDecision?: string;
+}
+
+export interface GitPrList {
+  available: boolean;
+  reason?: string;
+  prs: GitPrSummary[];
+  currentPr?: GitPrSummary | null;
+}
+
+export interface GitPrDetail extends GitPrSummary {
+  body?: string;
+  mergeable?: string;
+  comments?: { author?: { login?: string }; body: string; createdAt?: string }[];
+  reviews?: { author?: { login?: string }; state: string; body?: string; submittedAt?: string }[];
+  statusCheckRollup?: { name?: string; context?: string; status?: string; conclusion?: string; state?: string }[];
+  files?: { path: string; additions: number; deletions: number }[];
+}
+
 

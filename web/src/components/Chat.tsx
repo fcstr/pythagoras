@@ -11,6 +11,8 @@ import {
   LuArrowUp,
   LuAudioLines,
   LuFileText,
+  LuFolderOpen,
+  LuGitBranch,
   LuGitFork,
   LuGlobe,
   LuKanban,
@@ -31,6 +33,8 @@ import { activity, buildTranscript, type Activity } from "../transcript";
 import { HAS_MERMAID, loadMermaidPlugin } from "../mermaid";
 import { useResolvedTheme } from "../theme";
 import { ComposerBar } from "./ComposerBar";
+import { FilesPanel } from "./FilesPanel";
+import { GitPanel } from "./GitPanel";
 import { KanbanPanel } from "./KanbanPanel";
 import { QuestionCard } from "./QuestionCard";
 import { SubagentsPanel } from "./SubagentsPanel";
@@ -144,6 +148,9 @@ export function Chat({
   const [subagentsOpen, setSubagentsOpen] = useState(false);
   const [kanbanOpen, setKanbanOpen] = useState(false);
   const [kanbanRequestedBoardId, setKanbanRequestedBoardId] = useState<string | null>(null);
+  const [filesOpen, setFilesOpen] = useState(false);
+  const [gitOpen, setGitOpen] = useState(false);
+  const [requestedFile, setRequestedFile] = useState<{ path: string; seq: number } | null>(null);
   const [subagentItems, setSubagentItems] = useState<SubagentItem[]>([]);
   const [subagentPool, setSubagentPool] = useState<SubagentPool>({
     running: 0,
@@ -455,6 +462,32 @@ export function Chat({
               <LuGlobe className="h-3.5 w-3.5" />
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => setFilesOpen((v) => !v)}
+            title={filesOpen ? "Hide Files panel" : "Browse & edit workspace files"}
+            aria-expanded={filesOpen}
+            className={`rounded-lg border px-2 py-1 text-xs transition ${
+              filesOpen
+                ? "border-accent/40 bg-accent/10 text-accent"
+                : "border-line text-fg-muted hover:bg-fg/5 hover:text-fg"
+            }`}
+          >
+            <LuFolderOpen className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setGitOpen((v) => !v)}
+            title={gitOpen ? "Hide Git panel" : "Inspect diffs, commits, branches & PRs"}
+            aria-expanded={gitOpen}
+            className={`rounded-lg border px-2 py-1 text-xs transition ${
+              gitOpen
+                ? "border-accent/40 bg-accent/10 text-accent"
+                : "border-line text-fg-muted hover:bg-fg/5 hover:text-fg"
+            }`}
+          >
+            <LuGitBranch className="h-3.5 w-3.5" />
+          </button>
           <button
             type="button"
             onClick={() => setKanbanOpen((v) => !v)}
@@ -771,7 +804,7 @@ export function Chat({
       {/* Beside the conversation rather than above it: the page changing while
           the agent explains what it is doing is the thing worth seeing, and a
           strip across the top pushed the transcript out of view to show it. */}
-      {(watching || terminal || subagentsOpen || kanbanOpen) && (
+      {(watching || terminal || subagentsOpen || kanbanOpen || filesOpen || gitOpen) && (
         <>
           <div
             onPointerDown={dragWidth}
@@ -786,7 +819,12 @@ export function Chat({
             {watching && (
               <div
                 className="flex min-h-0 flex-col bg-black"
-                style={{ flex: terminal || subagentsOpen || kanbanOpen ? `${split} 1 0%` : "1 1 0%" }}
+                style={{
+                  flex:
+                    terminal || subagentsOpen || kanbanOpen || filesOpen || gitOpen
+                      ? `${split} 1 0%`
+                      : "1 1 0%",
+                }}
               >
                 <div className="flex items-center gap-2 border-b border-line bg-surface px-3 py-1.5">
                   <span className="text-[11px] text-fg-subtle">Browser</span>
@@ -813,7 +851,7 @@ export function Chat({
               </div>
             )}
 
-            {watching && (terminal || subagentsOpen || kanbanOpen) && (
+            {watching && (terminal || subagentsOpen || kanbanOpen || filesOpen || gitOpen) && (
               <div
                 onPointerDown={dragSplit}
                 title="Drag to resize"
@@ -824,7 +862,12 @@ export function Chat({
             {terminal && (
               <div
                 className="flex min-h-0 flex-col"
-                style={{ flex: watching || subagentsOpen || kanbanOpen ? `${1 - split} 1 0%` : "1 1 0%" }}
+                style={{
+                  flex:
+                    watching || subagentsOpen || kanbanOpen || filesOpen || gitOpen
+                      ? `${1 - split} 1 0%`
+                      : "1 1 0%",
+                }}
               >
                 <div className="flex items-center gap-2 border-b border-line bg-surface px-3 py-1.5">
                   <span className="text-[11px] text-fg-subtle">Terminal</span>
@@ -845,7 +888,44 @@ export function Chat({
               </div>
             )}
 
-            {terminal && (subagentsOpen || kanbanOpen) && <div className="h-px shrink-0 bg-line" />}
+            {terminal && (subagentsOpen || kanbanOpen || filesOpen || gitOpen) && (
+              <div className="h-px shrink-0 bg-line" />
+            )}
+
+            {filesOpen && (
+              <div className="flex min-h-0 flex-1 flex-col">
+                <FilesPanel
+                  sessionId={session.id}
+                  workspace={session.workspace}
+                  events={events}
+                  requestedFile={requestedFile}
+                  onClose={() => setFilesOpen(false)}
+                />
+              </div>
+            )}
+
+            {filesOpen && (gitOpen || (subagentsOpen && isTopLevel) || kanbanOpen) && (
+              <div className="h-px shrink-0 bg-line" />
+            )}
+
+            {gitOpen && (
+              <div className="flex min-h-0 flex-1 flex-col">
+                <GitPanel
+                  sessionId={session.id}
+                  events={events}
+                  running={running}
+                  onOpenFile={(relPath) => {
+                    setRequestedFile((prev) => ({ path: relPath, seq: (prev?.seq ?? 0) + 1 }));
+                    setFilesOpen(true);
+                  }}
+                  onClose={() => setGitOpen(false)}
+                />
+              </div>
+            )}
+
+            {gitOpen && ((subagentsOpen && isTopLevel) || kanbanOpen) && (
+              <div className="h-px shrink-0 bg-line" />
+            )}
 
             {subagentsOpen && isTopLevel && (
               <div className="flex min-h-0 flex-1 flex-col">
