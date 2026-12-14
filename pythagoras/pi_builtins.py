@@ -22,6 +22,7 @@ PORTAL_SUPPORTED = {
     "model": "client",
     "settings": "client",
     "new": "client",
+    "clear": "client",
     "name": "client",
 }
 
@@ -35,7 +36,8 @@ DESCRIPTIONS = {
     "reload": "Reload extensions, skills, prompts and settings",
     "model": "Select model",
     "settings": "Open settings",
-    "new": "Start a new session",
+    "new": "Start a new chat in this folder",
+    "clear": "Start a fresh chat in this folder",
     "name": "Set session display name",
 }
 

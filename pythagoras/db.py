@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   model TEXT,
   thinking_level TEXT,
   pinned INTEGER NOT NULL DEFAULT 0,
+  auto_title INTEGER NOT NULL DEFAULT 0,
   pi_session_file TEXT,
   kind TEXT NOT NULL DEFAULT 'task',
   channel_slug TEXT,
@@ -245,6 +246,9 @@ def _migrate(d: sqlite3.Connection) -> None:
             d.execute(f"ALTER TABLE sessions ADD COLUMN {col} TEXT")
     if "pinned" not in names:
         d.execute("ALTER TABLE sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
+    # Existing chats already have their names, so they default to none pending.
+    if "auto_title" not in names:
+        d.execute("ALTER TABLE sessions ADD COLUMN auto_title INTEGER NOT NULL DEFAULT 0")
     if "pi_session_file" not in names:
         d.execute("ALTER TABLE sessions ADD COLUMN pi_session_file TEXT")
     # The lowest role this session has ever served. Ratchets down and never up:
@@ -319,10 +323,11 @@ def _migrate(d: sqlite3.Connection) -> None:
 def create_session(row: dict) -> None:
     with _db_lock:
         get_db().execute(
-            "INSERT INTO sessions (id, title, workspace, executor, kind, channel_slug, channel_key, routine_slug)"
-            " VALUES (:id, :title, :workspace, :executor, :kind, :channel_slug, :channel_key, :routine_slug)",
+            "INSERT INTO sessions (id, title, workspace, executor, kind, channel_slug, channel_key, routine_slug, auto_title)"
+            " VALUES (:id, :title, :workspace, :executor, :kind, :channel_slug, :channel_key, :routine_slug, :auto_title)",
             {
                 "kind": "task",
+                "auto_title": 0,
                 "channel_slug": None,
                 "channel_key": None,
                 "routine_slug": None,
@@ -386,7 +391,7 @@ def get_session(session_id: str) -> Optional[dict]:
 
 _UPDATABLE = (
     "title", "status", "last_error", "provider", "model",
-    "thinking_level", "pinned", "pi_session_file",
+    "thinking_level", "pinned", "auto_title", "pi_session_file",
 )
 
 
@@ -412,6 +417,24 @@ def delete_session(session_id: str) -> None:
         d.execute("DELETE FROM canvases WHERE session_id = ?", (session_id,))
         d.execute("DELETE FROM events WHERE session_id = ?", (session_id,))
         d.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+
+
+def delete_sessions(session_ids: list[str]) -> None:
+    """Delete multiple sessions and their rows atomically."""
+    if not session_ids:
+        return
+    with _db_lock:
+        d = get_db()
+        d.execute("BEGIN")
+        try:
+            for session_id in session_ids:
+                d.execute("DELETE FROM canvases WHERE session_id = ?", (session_id,))
+                d.execute("DELETE FROM events WHERE session_id = ?", (session_id,))
+                d.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+            d.execute("COMMIT")
+        except Exception:
+            d.execute("ROLLBACK")
+            raise
 
 
 _ISO_ZONE = re.compile(r"[Zz]|[+-]\d\d:?\d\d$")

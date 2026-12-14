@@ -21,6 +21,7 @@ from .api_extensions import extensions_routes
 from .api_mcp import mcp_routes
 from .api_packages import packages_routes
 from .api_people import people_routes
+from .api_projects import projects_routes
 from .api_routines import routines_routes
 from .api_skills import skills_routes
 from .api_terminal import terminal_routes
@@ -66,6 +67,7 @@ from .pi_settings import (
     read_compaction_settings,
     write_compaction_settings,
 )
+from .projects import NEW_CHAT_TITLE, is_within, title_from
 from .session_manager import sessions
 from .routine_supervisor import routine_supervisor
 from .slug import is_valid_slug, slugify
@@ -341,24 +343,39 @@ def build_app(web_dist: Optional[str] = None) -> App:
     def sessions_post(req):
         body = req.json or {}
         workspace = body.get("workspace")
-        if not isinstance(workspace, str) or not workspace:
-            return error_response(400, "workspace required")
+        if workspace is not None and (not isinstance(workspace, str) or not workspace.strip()):
+            return error_response(400, "workspace must be a path")
+        # Without one, a chat starts in Home: the agent's own directory, where its
+        # SOUL.md, PrimaryUser.md and MEMORY.md live.
+        home = agent_home()
+        resolved = home if workspace is None else os.path.abspath(workspace)
         # Keep pi inside the mounted workspace area — no escaping to the rest
-        # of the FS.
-        resolved = os.path.abspath(workspace)
-        if resolved != WORKSPACE_ROOT and not resolved.startswith(WORKSPACE_ROOT + os.sep):
+        # of the FS. Home is the one place outside it a chat may start.
+        if resolved != home and not is_within(WORKSPACE_ROOT, resolved):
             return error_response(400, "workspace must be inside the workspace root")
         if not os.path.exists(resolved):
             return error_response(400, "workspace does not exist")
+        # The string check above passes symlinks inside WORKSPACE_ROOT that point
+        # elsewhere; verify where the path actually resolves too.
+        if resolved != home:
+            real = os.path.realpath(resolved)
+            real_root = os.path.realpath(WORKSPACE_ROOT)
+            if not is_within(real_root, real):
+                return error_response(400, "workspace must be inside the workspace root")
+            if not os.path.isdir(real):
+                return error_response(400, "workspace must be a directory")
 
         id_ = nanoid(12)
         title = body.get("title")
+        explicit_title = title.strip() if isinstance(title, str) and title.strip() else ""
         create_session({
             "id": id_,
-            # Default the session name to the workspace folder name.
-            "title": (title.strip() if isinstance(title, str) and title.strip() else os.path.basename(resolved)),
+            # Named after its first message once there is one; see the prompt route.
+            "title": explicit_title or NEW_CHAT_TITLE,
             "workspace": resolved,
             "executor": EXECUTOR_KIND,
+            # Only a chat that was not given a name is named later.
+            "auto_title": 0 if explicit_title else 1,
         })
         return to_api(get_session(id_))
 
@@ -376,8 +393,9 @@ def build_app(web_dist: Optional[str] = None) -> App:
             return error_response(404, "Not found")
         body = req.json or {}
         title = body.get("title")
+        # A name somebody chose stays, whatever it says.
         if isinstance(title, str) and title.strip():
-            update_session(session["id"], {"title": title.strip()})
+            update_session(session["id"], {"title": title.strip(), "auto_title": 0})
         pinned = body.get("pinned")
         if isinstance(pinned, bool):
             update_session(session["id"], {"pinned": 1 if pinned else 0})
@@ -390,6 +408,10 @@ def build_app(web_dist: Optional[str] = None) -> App:
             return error_response(404, "Not found")
         sessions.stop(session["id"])
         delete_session(session["id"])
+        try:
+            sessions.remove_files(session["id"])
+        except Exception:
+            pass
         return {"ok": True}
 
     # --- prompting ---
@@ -406,6 +428,13 @@ def build_app(web_dist: Optional[str] = None) -> App:
             # Returns as soon as pi accepts the prompt. The run continues
             # server-side regardless of what this browser does next.
             sessions.prompt(session["id"], message, {"voice": (req.json or {}).get("voice") is True})
+            # A chat with no name yet is named after its first message once pi
+            # accepts it. Re-read so a concurrent manual rename is not overwritten.
+            auto = title_from(message)
+            if auto:
+                latest = get_session(session["id"])
+                if latest and latest.get("auto_title"):
+                    update_session(session["id"], {"title": auto, "auto_title": 0})
             return {"ok": True, "status": "running"}
         except Exception as e:
             return _err(e)
@@ -787,6 +816,7 @@ def build_app(web_dist: Optional[str] = None) -> App:
 
     people_routes(app)
     packages_routes(app)
+    projects_routes(app, lambda: WORKSPACE_ROOT)
     extensions_routes(app)
     channels_routes(app)
     routines_routes(app)
