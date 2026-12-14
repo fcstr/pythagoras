@@ -20,6 +20,8 @@ from .api_agents import agents_routes, internal_agent_routes
 from .api_browser import browser_routes, pin_connection
 from .api_channels import channels_routes
 from .api_extensions import extensions_routes
+from .api_files import files_routes
+from .api_git import git_routes
 from .api_kanban import internal_kanban_routes, kanban_routes
 from .api_mcp import mcp_routes
 from .api_modes_tools import internal_modes_routes, modes_and_tools_routes
@@ -875,6 +877,8 @@ def build_app(web_dist: Optional[str] = None) -> App:
     subagent_routes(app)
     modes_and_tools_routes(app)
     kanban_routes(app)
+    files_routes(app)
+    git_routes(app)
     extensions_routes(app)
     channels_routes(app)
     routines_routes(app)
