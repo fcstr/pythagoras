@@ -21,6 +21,7 @@ from .api_browser import browser_routes, pin_connection
 from .api_channels import channels_routes
 from .api_extensions import extensions_routes
 from .api_mcp import mcp_routes
+from .api_modes_tools import internal_modes_routes, modes_and_tools_routes
 from .api_packages import packages_routes
 from .api_people import people_routes
 from .api_projects import projects_routes
@@ -42,6 +43,7 @@ from .canvases import (
     list_canvases,
     persist_canvas,
 )
+from .chat_modes import STANDARD, get_mode
 from .db import (
     create_session,
     delete_session,
@@ -140,6 +142,7 @@ def build_app(web_dist: Optional[str] = None) -> App:
 
     internal_agent_routes(app)
     internal_subagent_routes(app)
+    internal_modes_routes(app)
 
     app.use("/api", require_auth)
 
@@ -393,6 +396,15 @@ def build_app(web_dist: Optional[str] = None) -> App:
             else (ws_agent["id"] if ws_agent else default_agent()["id"])
         )
 
+        raw_mode = body.get("mode")
+        mode_entry = None
+        if raw_mode is not None and raw_mode != "":
+            if not isinstance(raw_mode, str) or not raw_mode.strip():
+                return error_response(400, "mode must be a string")
+            mode_entry = get_mode(raw_mode.strip())
+            if not mode_entry:
+                return error_response(400, f'Unknown mode "{raw_mode.strip()}"')
+
         id_ = nanoid(12)
         title = body.get("title")
         explicit_title = title.strip() if isinstance(title, str) and title.strip() else ""
@@ -405,6 +417,10 @@ def build_app(web_dist: Optional[str] = None) -> App:
             # Only a chat that was not given a name is named later.
             "auto_title": 0 if explicit_title else 1,
             "agent_id": session_agent_id,
+            "mode": None if (not mode_entry or mode_entry["id"] == STANDARD) else mode_entry["id"],
+            "provider": mode_entry.get("provider") if mode_entry else None,
+            "model": mode_entry.get("model") if mode_entry else None,
+            "thinking_level": mode_entry.get("thinkingLevel") if mode_entry else None,
         })
         return to_api(get_session(id_))
 
@@ -452,13 +468,18 @@ def build_app(web_dist: Optional[str] = None) -> App:
         session = get_session(req.params["id"])
         if not session:
             return error_response(404, "Not found")
-        message = (req.json or {}).get("message")
+        body = req.json or {}
+        message = body.get("message")
         if not isinstance(message, str) or not message.strip():
             return error_response(400, "message required")
+        deliver = body.get("deliver")
+        prompt_opts: dict[str, Any] = {"voice": body.get("voice") is True}
+        if deliver in ("steer", "followUp"):
+            prompt_opts["streamingBehavior"] = deliver
         try:
             # Returns as soon as pi accepts the prompt. The run continues
             # server-side regardless of what this browser does next.
-            sessions.prompt(session["id"], message, {"voice": (req.json or {}).get("voice") is True})
+            sessions.prompt(session["id"], message, prompt_opts)
             # A chat with no name yet is named after its first message once pi
             # accepts it. Re-read so a concurrent manual rename is not overwritten.
             auto = title_from(message)
@@ -850,6 +871,7 @@ def build_app(web_dist: Optional[str] = None) -> App:
     agents_routes(app)
     projects_routes(app, lambda: WORKSPACE_ROOT)
     subagent_routes(app)
+    modes_and_tools_routes(app)
     extensions_routes(app)
     channels_routes(app)
     routines_routes(app)

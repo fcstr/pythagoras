@@ -71,6 +71,10 @@ export default function subagentExtension(pi) {
           type: "string",
           description: "Optional named agent ID to run this subagent as (e.g. 'architect', 'reviewer'). Defaults to current chat's agent.",
         },
+        mode: {
+          type: "string",
+          description: "Optional chat mode ID (e.g. 'standard', 'code', 'plan', or a custom mode). Defaults to the parent chat's mode.",
+        },
         model: {
           type: "string",
           description: 'Optional model override as "provider/modelId" (omit or "auto" to inherit parent model).',
@@ -89,6 +93,7 @@ export default function subagentExtension(pi) {
           title: params?.title,
           id: params?.id,
           agentId: params?.agentId,
+          mode: params?.mode,
           model: params?.model,
           background: params?.background,
         });

@@ -283,6 +283,7 @@ class SubagentManager:
         title: Optional[str] = None,
         child_id: Optional[str] = None,
         agent_id: Optional[str] = None,
+        mode: Optional[str] = None,
         model: Optional[str] = None,
         background: Optional[bool] = None,
         from_tool: bool = False,
@@ -339,6 +340,7 @@ class SubagentManager:
                 title=derived_title,
                 creator="subagent",
                 agent_id=agent_id,
+                mode=mode,
                 model=effective_model_choice,
                 listed=cfg["keepChats"],
             )

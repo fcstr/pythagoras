@@ -83,6 +83,9 @@ EPHEMERAL_EVENTS = {
     "portal_prefill",
     # Live subagent status transitions pushed to the parent chat's SSE listeners.
     "subagent_update",
+    # Interactive QuestionCard requests/cancellations (also queryable via HTTP on reload).
+    "user_question_request",
+    "user_question_cancel",
 }
 
 SETTLE_TIMEOUT_MS = 15 * 60_000
@@ -328,6 +331,7 @@ class SessionManager:
         # restart relaunched pi on the default model, quietly undoing the pick.
         from .agents import resolve_session_agent
         from .api_agents import INTERNAL_TOKEN
+        from .chat_modes import effective_excluded_tools, get_mode
         from .executors import has_real_gemini_key, has_real_openrouter_key
         from .subagents import subagents
 
@@ -342,23 +346,34 @@ class SessionManager:
         owner_agent = resolve_session_agent(session)
         portal_port = int(os.environ.get("PORT", "3000"))
         sub_cfg = subagents.get_config()
+        session_kind = session.get("kind") or "task"
         can_subagent = (
             bool(sub_cfg.get("enabled"))
             and not session.get("parent_id")
-            and (session.get("kind") or "task") in ("task", "agent")
+            and session_kind in ("task", "agent")
         )
+        mode_entry = get_mode(session.get("mode"))
+        mode_instructions = (mode_entry or {}).get("instructions") or ""
+        if mode_entry and mode_entry.get("temperature") is not None:
+            temp_note = f"\n\nPreferred response temperature: {mode_entry['temperature']}."
+            mode_instructions = (mode_instructions + temp_note).strip()
+        exclude_tools = effective_excluded_tools(session)
 
         launch_opts = {
             "sessionId": session_id,
             "workspacePath": session["workspace"],
             "agentId": owner_agent["id"],
             "agentHome": owner_agent["home"],
-            "sessionKind": session.get("kind") or "task",
+            "sessionKind": session_kind,
             "internalUrl": f"http://127.0.0.1:{portal_port}",
             "internalToken": INTERNAL_TOKEN,
             "subagentEnabled": can_subagent,
             "subagentMode": sub_cfg.get("mode", "background"),
             "subagentMaxParallel": sub_cfg.get("maxParallel", 3),
+            "modeInstructions": mode_instructions,
+            "excludeTools": exclude_tools,
+            "askUserEnabled": session_kind == "task" and not session.get("parent_id"),
+            "chatHistoryEnabled": session_kind in ("task", "agent"),
             "provider": provider,
             "model": model,
             "thinkingLevel": session.get("thinking_level") or settings.get("thinkingLevel"),
@@ -769,45 +784,63 @@ class SessionManager:
 
     # --- stopping ---
 
-    def abort(self, session_id: str) -> None:
-        if self._runner:
-            if not self.is_running(session_id):
+    def abort(self, session_id: str, *, wait_timeout_sec: float = 4.0) -> None:
+        from .user_questions import user_questions
+
+        user_questions.cancel_session(session_id)
+        was_running = bool((get_session(session_id) or {}).get("status") == "running")
+
+        settled = threading.Event()
+
+        def _on_ev(row: dict) -> None:
+            if row.get("type") in ("agent_settled", "agent_end"):
+                settled.set()
+
+        if was_running:
+            self.on(f"session:{session_id}", _on_ev)
+        try:
+            if self._runner:
+                if not self.is_running(session_id):
+                    with self._lock:
+                        if session_id in self._compacting:
+                            self._cancel_pending.add(session_id)
+                    self._settle_compaction(session_id)
+                    return
+                self._runner.abort(session_id)
+                if was_running and wait_timeout_sec > 0:
+                    settled.wait(timeout=wait_timeout_sec)
+                self._settle_compaction(session_id)
+                update_session(session_id, {"status": "idle"})
+                self._record(session_id, "portal_status", {"status": "idle", "aborted": True})
+                return
+
+            with self._lock:
+                live = self._live.get(session_id)
+            if not live or not live["client"].running:
                 with self._lock:
                     if session_id in self._compacting:
                         self._cancel_pending.add(session_id)
                 self._settle_compaction(session_id)
                 return
-            self._runner.abort(session_id)
+            try:
+                live["client"].abort()
+            except Exception:
+                pass
+            # Stop-wait semantics: wait briefly for pi's aborting turn to settle
+            # so a prompt sent right after Stop gets its own clean turn.
+            if was_running and wait_timeout_sec > 0 and live["client"].running:
+                settled.wait(timeout=wait_timeout_sec)
             self._settle_compaction(session_id)
             update_session(session_id, {"status": "idle"})
             self._record(session_id, "portal_status", {"status": "idle", "aborted": True})
-            return
-
-        with self._lock:
-            live = self._live.get(session_id)
-        if not live or not live["client"].running:
-            # Nothing to abort yet — but a compaction waiting on pi to start is
-            # still going to run. Remembered so it is cancelled the moment it
-            # could begin.
-            with self._lock:
-                if session_id in self._compacting:
-                    self._cancel_pending.add(session_id)
-            # Then waited for, like the path below.
-            self._settle_compaction(session_id)
-            return
-        try:
-            live["client"].abort()
-        except Exception:
-            pass
-        # Cancelling a compaction does not end it: pi detaches the session from
-        # agent events for the whole of compact() and reattaches in its own
-        # finally. Publishing idle before that lets the next prompt start
-        # against a detached session.
-        self._settle_compaction(session_id)
-        update_session(session_id, {"status": "idle"})
-        self._record(session_id, "portal_status", {"status": "idle", "aborted": True})
+        finally:
+            if was_running:
+                self.off(f"session:{session_id}", _on_ev)
 
     def stop(self, session_id: str) -> None:
+        from .user_questions import user_questions
+
+        user_questions.cancel_session(session_id)
         with self._lock:
             live = self._live.pop(session_id, None)
         if self._runner:

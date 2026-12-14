@@ -23,12 +23,14 @@ import {
   type Session,
   type SubagentItem,
   type SubagentPool,
+  type UserQuestion,
 } from "../api";
 import type { PlaceAgent } from "../session-folders";
 import { activity, buildTranscript, type Activity } from "../transcript";
 import { HAS_MERMAID, loadMermaidPlugin } from "../mermaid";
 import { useResolvedTheme } from "../theme";
 import { ComposerBar } from "./ComposerBar";
+import { QuestionCard } from "./QuestionCard";
 import { SubagentsPanel } from "./SubagentsPanel";
 import { TerminalPanel } from "./TerminalPanel";
 
@@ -114,7 +116,10 @@ export function Chat({
   hasEarlier?: boolean;
   loadingEarlier?: boolean;
   onLoadEarlier?: () => void;
-  onSend: (message: string, options?: { voice?: boolean }) => Promise<void>;
+  onSend: (
+    message: string,
+    options?: { voice?: boolean; deliver?: "steer" | "followUp" },
+  ) => Promise<void>;
   onAbort: () => Promise<void>;
   /** Builtins the portal itself services — /settings, /new, /name. */
   onClientCommand: (name: string, args: string) => void | Promise<void>;
@@ -139,6 +144,33 @@ export function Chat({
     queued: 0,
     maxParallel: 3,
   });
+  const [deliverMode, setDeliverMode] = useState<"steer" | "followUp">("steer");
+  const [pendingQuestions, setPendingQuestions] = useState<UserQuestion[]>([]);
+
+  const loadQuestions = useCallback(() => {
+    api
+      .sessionUserQuestions(session.id)
+      .then((r) => setPendingQuestions(r.questions))
+      .catch(() => {});
+  }, [session.id]);
+
+  useEffect(() => {
+    setPendingQuestions([]);
+    loadQuestions();
+  }, [loadQuestions]);
+
+  // Keep pending QuestionCards synced in real time via SSE events.
+  const questionEventSeq = useMemo(() => {
+    for (let i = events.length - 1; i >= 0; i--) {
+      if (events[i].type === "user_question_request" || events[i].type === "user_question_cancel") {
+        return events[i].seq;
+      }
+    }
+    return 0;
+  }, [events]);
+  useEffect(() => {
+    if (questionEventSeq) loadQuestions();
+  }, [questionEventSeq, loadQuestions]);
 
   const isTopLevel = !session.parent_id && session.kind !== "heartbeat";
   const loadSubagents = useCallback(() => {
@@ -332,7 +364,10 @@ export function Chat({
     setSendError(null);
     setInput("");
     try {
-      await onSend(msg, voiceMode ? { voice: true } : undefined);
+      const opts: { voice?: boolean; deliver?: "steer" | "followUp" } = {};
+      if (voiceMode) opts.voice = true;
+      if (running) opts.deliver = deliverMode;
+      await onSend(msg, Object.keys(opts).length ? opts : undefined);
     } catch (e) {
       setInput(msg);
       setSendError(e instanceof Error ? e.message : String(e));
@@ -577,6 +612,16 @@ export function Chat({
         className="px-4 pb-4 pt-2 sm:px-6 sm:pb-5"
       >
         <div className="prompt-shell relative mx-auto w-full max-w-3xl">
+        {pendingQuestions.map((q) => (
+          <QuestionCard
+            key={q.id}
+            sessionId={session.id}
+            question={q}
+            onDone={() =>
+              setPendingQuestions((prev) => prev.filter((item) => item.id !== q.id))
+            }
+          />
+        ))}
         {matches.length > 0 && (
           <div className="absolute bottom-full left-0 right-0 mb-2 overflow-hidden rounded-xl border border-line bg-surface shadow-pop">
             {matches.map((c) => (
@@ -617,7 +662,13 @@ export function Chat({
             }
           }}
           rows={2}
-          placeholder={running ? "pi is working — send to queue a follow-up…" : "Describe the task…"}
+          placeholder={
+            running
+              ? deliverMode === "steer"
+                ? "pi is working — send to steer mid-run…"
+                : "pi is working — send to queue after this turn…"
+              : "Describe the task…"
+          }
           aria-label="Message"
           className="prompt-input"
         />
@@ -628,6 +679,22 @@ export function Chat({
             panelRequest={panelRequest}
             onPanelConsumed={() => setPanelRequest(null)}
             actions={<>
+              {running && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDeliverMode((m) => (m === "steer" ? "followUp" : "steer"))
+                  }
+                  title={
+                    deliverMode === "steer"
+                      ? "Sending interrupts at the next step (click to switch to Queue)"
+                      : "Sending queues for after the current turn (click to switch to Steer)"
+                  }
+                  className="rounded-lg border border-line px-2 py-1 text-[11px] text-fg-muted transition hover:border-accent/40 hover:text-fg"
+                >
+                  {deliverMode === "steer" ? "Steer" : "Queue"}
+                </button>
+              )}
               <VoiceControl canvasOpen={canvasOpen} onCanvasMinimize={()=>setCanvasOpen(false)} onCanvasToggle={()=>setCanvasOpen(value=>!value)} key={session.id} sessionId={session.id} items={items} running={running} onSend={onSend} onAbort={onAbort} stageTarget={voiceHost} onModeChange={setVoiceMode} title={session.title} browserAvailable={browserUp} browserActivity={latestBrowserActivity(events)} terminalActivity={latestTerminalActivity(events)} toolEvents={events} />
               {running && !input.trim() ? <button type="button" aria-label="Stop generation" title="Stop generation" onClick={onAbort} className="prompt-action prompt-stop">
                 <LuSquare aria-hidden className="h-4 w-4" fill="currentColor" />
