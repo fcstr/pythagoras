@@ -1,6 +1,8 @@
 # A real browser for the agent
 
-**Status:** design, not built.
+**Status:** historical design note — the managed Browser add-on is now built. See
+[The agent's browser](../docs/guide/browser.md) and
+[Docker add-ons](../docs/guide/add-ons.md) for current behavior.
 
 ## What this is for
 
@@ -19,18 +21,10 @@ run drives that same profile and finds itself already signed in.
 
 ## Shape
 
-```
-┌─ portal container ────────┐     ┌─ browser container ───────────────┐
-│  pi + MCP adapter         │     │  Chromium                          │
-│    └─ playwright-mcp ─────┼─CDP─┼─▶ :9222 (127.0.0.1 only)          │
-│  "Open browser" button ───┼─────┼─▶ :3001 KasmVNC — you, logging in │
-└───────────────────────────┘     │  profile: /data/browser/default    │
-                                  └────────────────────────────────────┘
-                                                │
-                                     allowlist proxy (:3128)
-                                                │
-                                            the internet
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../docs/public/diagrams/browser-addon-dark.svg" />
+  <img src="../docs/public/diagrams/browser-addon-light.svg" alt="Architecture of the managed Browser add-on, HTTPS reverse proxy, Playwright MCP over loopback CDP, and persistent profile volume" />
+</picture>
 
 ### A sidecar, not the portal image
 

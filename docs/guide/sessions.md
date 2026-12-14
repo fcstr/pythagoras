@@ -27,15 +27,22 @@ While a run is in progress you can keep typing; further messages are queued.
 
 ## Sidebar and the sessions page
 
-The sidebar opens with New, Sessions and Agents, then **Pinned**, then
-**Recents**. Recents is capped at twelve; anything past that is reachable from
-the Sessions page, which lists everything with search over names and workspace
-paths.
+The collapsible sidebar opens with New, **Sessions**, **Agent**, **Routines**,
+**Browser** (when enabled), and **Audit**, then **Pinned**, then **Recents**.
+Recents is capped at twelve; anything past that is reachable from the Sessions
+page, which lists everything with search over names and workspace paths.
 
 Pinning is stored server-side and drives the ordering (`pinned DESC,
 updated_at DESC`), so the sidebar and the Sessions page never disagree.
 
 Hovering a session gives you pin and delete. Double-clicking its name renames it.
+
+## Work panels
+
+Inside any session you can open **Canvases** (live-streamed Markdown documents
+shared with the agent — see [Session canvases](/guide/canvases)) and a built-in
+interactive **Terminal** (an in-container PTY shell over SSE scoped to the
+session's workspace).
 
 ## Model and effort
 
@@ -67,18 +74,28 @@ failing quietly.
 
 ## Persistence
 
-Sessions survive restarts. Three things make that true, and each was a bug
-before it was a feature:
+Sessions survive browser disconnects, portal restarts, and live updates:
 
-- **The conversation.** pi's session file path is stored on the session row and
-  reopened by path. Earlier the portal called `SessionManager.create()` on every
-  boot, which started a fresh conversation each time and reset context to 0%.
-- **The model and effort.** Stored per session, applied when pi relaunches.
-- **The transcript.** Independent of pi — every event is in the portal's own
-  log, which is what replay reads.
+- **The persistent runner.** `pythagoras-runner` owns the running `pi --mode rpc`
+  processes over `/data/run/runner.sock`. Restarting or updating the web portal
+  reattaches to live runs without stopping them — see
+  [Live updates & persistent runner](/guide/updates).
+- **The conversation.** pi's session file path (`pi_session_file`) is stored on
+  the session row and reopened across runner restarts so context stays intact.
+- **The model and effort.** Stored per session, applied via RPC when pi
+  relaunches (falling back softly if an offline local provider is unavailable).
+- **The transcript.** Independent of pi — every durable event is appended to
+  SQLite WAL, which SSE replay reads via `?since=<seq>`.
 
-If the server restarts mid-run, that session is marked `interrupted` rather than
-left spinning. Send a message to carry on.
+<ArchifyDiagram
+  name="session-event-stream"
+  alt="Sequence diagram of prompt acceptance, SQLite WAL event persistence, runner survival across portal restarts, and SSE reconnect replay"
+  caption="How a prompt runs independently of your browser tab and survives web portal restarts."
+/>
+
+If `pythagoras-runner` itself restarts mid-run — or if the portal is run in
+`RUNNER_MODE=inprocess` — any in-flight session is marked `interrupted` rather
+than left spinning. Send a message to carry on.
 
 ## Status dots
 
@@ -86,5 +103,5 @@ left spinning. Send a message to carry on.
 | --- | --- |
 | Pulsing cyan | Running |
 | Grey | Idle |
-| Amber | Interrupted — the server restarted mid-run |
+| Amber | Interrupted — the runner (or in-process server) restarted mid-run |
 | Red | Error; the message is in the transcript |

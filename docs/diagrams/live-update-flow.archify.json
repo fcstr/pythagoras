@@ -1,0 +1,193 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "Git-Tag Live Auto-Updater Workflow",
+    "output": "live-update-flow/live-update-flow.html",
+    "locale": "en",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "frontend": { "label": "Frontend build" },
+        "backend": { "label": "Updater / Server" },
+        "security": { "label": "Gate / Safety" },
+        "messagebus": { "label": "Runner daemon" },
+        "cloud": { "label": "Registry image" },
+        "external": { "label": "Manual fallback" }
+      }
+    },
+    "repository": {
+      "url": "https://github.com/fcstr/pythagoras.git",
+      "revision": "d86d3d40ecc451c3b556e92e4ebe6af1302979a9"
+    }
+  },
+  "lanes": [
+    { "id": "check", "label": "Check & Decide" },
+    { "id": "git", "label": "Git Checkout Mode" },
+    { "id": "safety", "label": "Rollback & Notify", "variant": "exception" },
+    { "id": "docker", "label": "Docker Registry Mode" }
+  ],
+  "phases": [
+    { "id": "discover", "label": "Discover", "fromCol": 0, "toCol": 1 },
+    { "id": "stage", "label": "Build / Pull", "fromCol": 2, "toCol": 3, "variant": "emphasis" },
+    { "id": "activate", "label": "Activate / Verify", "fromCol": 4, "toCol": 5, "variant": "dashed" }
+  ],
+  "mainPath": ["poll", "detect", "git-checkout", "git-build", "git-execv", "reattach"],
+  "nodes": [
+    {
+      "id": "poll",
+      "lane": "check",
+      "col": 0,
+      "type": "backend",
+      "label": "Check Semver Tags",
+      "sublabel": "git ls-remote or GitHub API",
+      "sources": [
+        { "path": "pythagoras/updater.py", "line": 203, "end_line": 240, "label": "fetch_remote_tags" }
+      ]
+    },
+    {
+      "id": "detect",
+      "lane": "check",
+      "col": 1,
+      "type": "security",
+      "label": "Detect Mode",
+      "sublabel": "git / docker / notify",
+      "tag": "auto-detected",
+      "sources": [
+        { "path": "pythagoras/updater.py", "line": 193, "end_line": 201, "label": "detect_mode" }
+      ]
+    },
+    {
+      "id": "git-checkout",
+      "lane": "git",
+      "col": 2,
+      "type": "backend",
+      "label": "Fetch & Checkout",
+      "sublabel": "clean tree check + tag",
+      "sources": [
+        { "path": "pythagoras/updater.py", "line": 404, "end_line": 436, "label": "_apply_git" }
+      ]
+    },
+    {
+      "id": "git-build",
+      "lane": "git",
+      "col": 3,
+      "type": "frontend",
+      "label": "Build web/dist",
+      "sublabel": "npm ci if deps changed",
+      "sources": [
+        { "path": "pythagoras/updater.py", "line": 438, "end_line": 470, "label": "Frontend build" }
+      ]
+    },
+    {
+      "id": "git-execv",
+      "lane": "git",
+      "col": 4,
+      "type": "backend",
+      "label": "Hot Swap / execv",
+      "sublabel": "skip restart if web-only",
+      "sources": [
+        { "path": "pythagoras/updater.py", "line": 472, "end_line": 480, "label": "Restart decision" }
+      ]
+    },
+    {
+      "id": "reattach",
+      "lane": "check",
+      "col": 5,
+      "type": "messagebus",
+      "label": "Runner Reattach",
+      "sublabel": "active pi runs stay alive",
+      "sources": [
+        { "path": "pythagoras/session_manager.py", "line": 143, "end_line": 170, "label": "attach_runner" }
+      ]
+    },
+    {
+      "id": "docker-pull",
+      "lane": "docker",
+      "col": 2,
+      "type": "cloud",
+      "label": "Pull GHCR Tag",
+      "sublabel": "ghcr.io/...:<semver>",
+      "sources": [
+        { "path": "pythagoras/updater.py", "line": 482, "end_line": 500, "label": "_apply_docker" }
+      ]
+    },
+    {
+      "id": "docker-helper",
+      "lane": "docker",
+      "col": 3,
+      "type": "backend",
+      "label": "Helper Container",
+      "sublabel": "--replace-container",
+      "sources": [
+        { "path": "pythagoras/updater.py", "line": 502, "end_line": 530, "label": "Spawn helper" }
+      ]
+    },
+    {
+      "id": "docker-health",
+      "lane": "docker",
+      "col": 4,
+      "type": "security",
+      "label": "Swap & Healthcheck",
+      "sublabel": "/api/auth/status (30s)",
+      "sources": [
+        { "path": "pythagoras/updater.py", "line": 566, "end_line": 625, "label": "replace_docker_container" }
+      ]
+    },
+    {
+      "id": "notify",
+      "lane": "safety",
+      "col": 1,
+      "type": "external",
+      "label": "Notify Only",
+      "sublabel": "local Docker build hint",
+      "sources": [
+        { "path": "pythagoras/updater.py", "line": 391, "end_line": 399, "label": "Notify fallback" }
+      ]
+    },
+    {
+      "id": "rollback",
+      "lane": "safety",
+      "col": 4,
+      "type": "security",
+      "label": "Automatic Rollback",
+      "sublabel": "restore prev SHA or container",
+      "sources": [
+        { "path": "pythagoras/updater.py", "line": 467, "end_line": 470, "label": "Git rollback" },
+        { "path": "pythagoras/updater.py", "line": 626, "end_line": 640, "label": "Docker rollback" }
+      ]
+    }
+  ],
+  "edges": [
+    { "id": "poll-detect", "from": "poll", "to": "detect", "label": "newer v* tag", "variant": "emphasis" },
+    { "id": "detect-git", "from": "detect", "to": "git-checkout", "label": "git", "variant": "emphasis" },
+    { "id": "detect-docker", "from": "detect", "to": "docker-pull", "label": "docker", "variant": "default" },
+    { "id": "detect-notify", "from": "detect", "to": "notify", "label": "notify", "variant": "dashed", "role": "branch" },
+    { "id": "git-to-build", "from": "git-checkout", "to": "git-build", "variant": "emphasis" },
+    { "id": "git-to-execv", "from": "git-build", "to": "git-execv", "variant": "emphasis" },
+    { "id": "git-to-reattach", "from": "git-execv", "to": "reattach", "variant": "emphasis" },
+    { "id": "docker-to-helper", "from": "docker-pull", "to": "docker-helper", "variant": "default" },
+    { "id": "helper-to-health", "from": "docker-helper", "to": "docker-health", "variant": "default" },
+    { "id": "health-to-reattach", "from": "docker-health", "to": "reattach", "label": "healthy", "variant": "emphasis" },
+    { "id": "build-rollback", "from": "git-build", "to": "rollback", "label": "build fail", "variant": "security", "role": "error" },
+    { "id": "health-rollback", "from": "docker-health", "to": "rollback", "label": "unhealthy", "variant": "security", "role": "error" }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Sessions Stay Alive",
+      "items": [
+        "Only the web portal restarts or swaps; pythagoras-runner keeps pi running",
+        "Auto-apply waits if running in-process while sessions are active"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Fail-Safe Rollback",
+      "items": [
+        "Git mode checks out the previous commit SHA if npm install or build fails",
+        "Docker mode renames the old container and restores it if healthcheck fails"
+      ]
+    }
+  ]
+}

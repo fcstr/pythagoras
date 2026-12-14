@@ -1,8 +1,10 @@
 # Writing a channel
 
-A channel package is a normal npm package with a marker, a manifest, and a
-`start()` that owns its transport. Publish it to a GitHub repo and it installs
-straight into the portal.
+A channel package is a normal npm package (or a native Python module with
+`channel.py` exporting `manifest` and `start`) that defines a marker, a
+manifest, and a `start()` owning its transport. Publish an npm/ESM package to a
+GitHub repo and it installs straight into the portal; the Python backend runs
+Node/ESM channel packages over a lightweight stdio JSON-lines bridge.
 
 The four packages in the repo's `channels/` directory are reference
 implementations of exactly this format — read them alongside this page.
@@ -193,14 +195,23 @@ package gets the feature without doing anything.
 ## Three shapes
 
 **Polling**, from the Telegram package. Outbound only, which is what makes it
-work on a machine with no inbound route:
+work on a machine with no inbound route. Dispatch each update without awaiting
+`ask()` inside the polling loop so extension dialog answers can still arrive:
 
 ```js
+const handleUpdate = async (update) => {
+  const reply = await ctx.ask(update.text, {
+    session: `chat:${update.chatId}`,
+    from: { id: String(update.fromId), name: update.fromName },
+    onReply: (body) => send(update.chatId, body),
+  });
+  if (reply) await send(update.chatId, reply);
+};
+
 while (running && !ctx.signal.aborted) {
   const updates = await getUpdates({ offset, timeout: 50 }, ctx.signal);
   for (const update of updates) {
-    const reply = await ctx.ask(update.text, { chatId: update.chatId });
-    await send(update.chatId, reply);
+    void handleUpdate(update);
   }
 }
 ```
@@ -215,8 +226,13 @@ const connect = () => {
   if (stopped || ctx.signal.aborted) return;
   const socket = new WebSocket(url);
   socket.addEventListener("message", async (frame) => {
-    const { text, channel } = parse(frame.data);
-    await send(channel, await ctx.ask(text, { channel }));
+    const { text, channel, userId, userName } = parse(frame.data);
+    const reply = await ctx.ask(text, {
+      session: `channel:${channel}`,
+      from: { id: userId, name: userName },
+      onReply: (body) => send(channel, body),
+    });
+    if (reply) await send(channel, reply);
   });
   socket.addEventListener("close", () => {
     if (!stopped && !ctx.signal.aborted) setTimeout(connect, 3000);
@@ -230,8 +246,8 @@ authenticate every request:
 ```js
 const server = createServer(async (req, res) => {
   if (!validSecret(req)) return unauthorized(res);
-  const { message } = JSON.parse(await readBody(req));
-  const reply = await ctx.ask(message, { from: "webhook" });
+  const { message, session = "default" } = JSON.parse(await readBody(req));
+  const reply = await ctx.ask(message, { session, from: { id: "webhook", name: "Webhook" } });
   res.end(JSON.stringify({ reply }));
 });
 ```
@@ -260,7 +276,8 @@ see a change.
 ## Things to know
 
 - **Dependencies work.** `npm install` runs normally, so a package that needs a
-  library gets one. Keep it light — it loads in the portal's process.
+  library gets one. Keep it light — each enabled Node/ESM channel runs in a
+  bridge subprocess managed by the portal.
 - **Ids must be unique.** Two packages claiming `telegram` and the second is
   rejected, named in the UI.
 - **Uninstalling keeps configured channels.** Removing a package does not

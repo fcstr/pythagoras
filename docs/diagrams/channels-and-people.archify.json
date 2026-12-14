@@ -1,0 +1,157 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "Channels, Identity & Approvals Flow",
+    "output": "channels-and-people/channels-and-people.html",
+    "locale": "en",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "frontend": { "label": "Channel reply" },
+        "backend": { "label": "Agent session" },
+        "security": { "label": "Identity & policy" },
+        "messagebus": { "label": "Channel supervisor" },
+        "external": { "label": "Chat platform" }
+      }
+    },
+    "repository": {
+      "url": "https://github.com/fcstr/pythagoras.git",
+      "revision": "d86d3d40ecc451c3b556e92e4ebe6af1302979a9"
+    }
+  },
+  "lanes": [
+    { "id": "inbound", "label": "Channels & Transport" },
+    { "id": "gate", "label": "Identity & Policy", "variant": "exception" },
+    { "id": "agent", "label": "Agent Session" }
+  ],
+  "phases": [
+    { "id": "receive", "label": "Receive", "fromCol": 0, "toCol": 1 },
+    { "id": "check", "label": "Identify & Gate", "fromCol": 2, "toCol": 3, "variant": "security" },
+    { "id": "run", "label": "Route & Reply", "fromCol": 4, "toCol": 5, "variant": "emphasis" }
+  ],
+  "mainPath": ["platforms", "bridge", "roster", "scope", "session", "reply"],
+  "nodes": [
+    {
+      "id": "platforms",
+      "lane": "inbound",
+      "col": 0,
+      "type": "external",
+      "label": "Chat Platforms",
+      "sublabel": "Telegram / Slack / Discord / Hook",
+      "sources": [
+        { "path": "channels/telegram/index.js", "line": 1, "end_line": 25, "label": "Telegram package" },
+        { "path": "channels/webhook/index.js", "line": 1, "end_line": 25, "label": "Webhook package" }
+      ]
+    },
+    {
+      "id": "bridge",
+      "lane": "inbound",
+      "col": 1,
+      "type": "messagebus",
+      "label": "Channel Supervisor",
+      "sublabel": "Node ESM bridge or Python",
+      "sources": [
+        { "path": "pythagoras/channel_supervisor.py", "line": 421, "end_line": 450, "label": "Supervisor sync" },
+        { "path": "pythagoras/channel_loader.py", "line": 136, "end_line": 160, "label": "Package loader" }
+      ]
+    },
+    {
+      "id": "roster",
+      "lane": "gate",
+      "col": 2,
+      "type": "security",
+      "label": "People Roster",
+      "sublabel": "key = slug:sender_id",
+      "sources": [
+        { "path": "pythagoras/people.py", "line": 28, "end_line": 60, "label": "person_key & seen" },
+        { "path": "pythagoras/channel_supervisor.py", "line": 613, "end_line": 635, "label": "Stranger check" }
+      ]
+    },
+    {
+      "id": "stranger",
+      "lane": "gate",
+      "col": 3,
+      "type": "security",
+      "label": "Refuse & Announce",
+      "sublabel": "no session created",
+      "tag": "audit logged",
+      "sources": [
+        { "path": "pythagoras/channel_supervisor.py", "line": 622, "end_line": 635, "label": "Stranger refusal" }
+      ]
+    },
+    {
+      "id": "approval",
+      "lane": "gate",
+      "col": 4,
+      "type": "security",
+      "label": "Approval Reply",
+      "sublabel": "#id approve | always | no",
+      "sources": [
+        { "path": "pythagoras/channel_supervisor.py", "line": 637, "end_line": 690, "label": "Grant & rule write" }
+      ]
+    },
+    {
+      "id": "scope",
+      "lane": "agent",
+      "col": 3,
+      "type": "backend",
+      "label": "Scope Session",
+      "sublabel": "slug:key + role ratchet",
+      "sources": [
+        { "path": "pythagoras/agent.py", "line": 46, "end_line": 75, "label": "resolve_channel_session" },
+        { "path": "pythagoras/people.py", "line": 105, "end_line": 130, "label": "sender_framing" }
+      ]
+    },
+    {
+      "id": "session",
+      "lane": "agent",
+      "col": 4,
+      "type": "backend",
+      "label": "Agent Turn",
+      "sublabel": "AGENT_HOME + instructions",
+      "sources": [
+        { "path": "pythagoras/agent_setup.py", "line": 16, "end_line": 45, "label": "Agent context files" }
+      ]
+    },
+    {
+      "id": "reply",
+      "lane": "inbound",
+      "col": 5,
+      "type": "frontend",
+      "label": "Relay Output",
+      "sublabel": "progress / tools / dialogs",
+      "sources": [
+        { "path": "pythagoras/channel_supervisor.py", "line": 521, "end_line": 546, "label": "Channel send" }
+      ]
+    }
+  ],
+  "edges": [
+    { "id": "in-to-bridge", "from": "platforms", "to": "bridge", "label": "ctx.ask()", "variant": "emphasis" },
+    { "id": "bridge-to-roster", "from": "bridge", "to": "roster", "label": "from.id", "variant": "security" },
+    { "id": "roster-stranger", "from": "roster", "to": "stranger", "label": "unknown", "variant": "security", "role": "error" },
+    { "id": "roster-scope", "from": "roster", "to": "scope", "label": "known role", "variant": "emphasis" },
+    { "id": "roster-approval", "from": "roster", "to": "approval", "label": "primary #id", "variant": "dashed", "role": "branch" },
+    { "id": "approval-resume", "from": "approval", "to": "session", "label": "grant / resume", "variant": "dashed", "role": "branch" },
+    { "id": "scope-session", "from": "scope", "to": "session", "variant": "emphasis" },
+    { "id": "session-reply", "from": "session", "to": "reply", "label": "onReply / text", "variant": "emphasis" }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Stable Session Keys",
+      "items": [
+        "Every conversation maps to <channel-slug>:<session-key> under AGENT_HOME",
+        "Recreating a channel with the same slug reconnects its prior conversations"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Identity & Approvals",
+      "items": [
+        "Strangers are rejected before a session exists once a primary user is named",
+        "Primary replies (#id approve / always / no) write a 15-min grant or tool rule and resume the turn"
+      ]
+    }
+  ]
+}

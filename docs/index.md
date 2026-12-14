@@ -21,7 +21,9 @@ hero:
 
 features:
   - title: Runs on the server, not the tab
-    details: A prompt is accepted and then owned by the server. Every event pi emits is appended to a log, so a browser that reconnects days later replays what it missed instead of having lost the run.
+    details: A prompt is accepted and owned by the persistent runner daemon. Every durable event pi emits is appended to SQLite WAL, so reconnecting — even across portal restarts or live updates — replays what you missed and continues live.
+  - title: Live git-tag updates
+    details: Check for new semver releases and update the web portal from Settings → Updates in git or Docker mode while active pi sessions keep running uninterrupted in pythagoras-runner.
   - title: One workspace per session
     details: Sessions are created against a workspace directory and keep their own model, effort level and conversation. Pinned ones stay at the top of the sidebar.
   - title: Pluggable channels

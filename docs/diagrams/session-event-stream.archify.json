@@ -1,0 +1,195 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Fire-and-Forget Run & Replay Sequence",
+    "output": "session-event-stream/session-event-stream.html",
+    "locale": "en",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "dashed": { "label": "live broadcast" }
+      }
+    },
+    "repository": {
+      "url": "https://github.com/fcstr/pythagoras.git",
+      "revision": "d86d3d40ecc451c3b556e92e4ebe6af1302979a9"
+    }
+  },
+  "participants": [
+    {
+      "id": "browser",
+      "type": "frontend",
+      "label": "Browser",
+      "sublabel": "React + EventSource",
+      "sources": [
+        { "path": "web/src/App.tsx", "line": 134, "end_line": 152, "label": "SSE reconnect" }
+      ]
+    },
+    {
+      "id": "portal",
+      "type": "backend",
+      "label": "Portal",
+      "sublabel": "pythagoras.app",
+      "sources": [
+        { "path": "pythagoras/app.py", "line": 397, "end_line": 411, "label": "POST /prompt" },
+        { "path": "pythagoras/app.py", "line": 707, "end_line": 780, "label": "GET /events SSE" }
+      ]
+    },
+    {
+      "id": "runner",
+      "type": "messagebus",
+      "label": "Runner",
+      "sublabel": "pythagoras.runner",
+      "sources": [
+        { "path": "pythagoras/runner.py", "line": 144, "end_line": 170, "label": "Record & broadcast" },
+        { "path": "pythagoras/runner.py", "line": 302, "end_line": 360, "label": "Socket RPC" }
+      ]
+    },
+    {
+      "id": "pi",
+      "type": "backend",
+      "label": "pi --mode rpc",
+      "sublabel": "agent child process",
+      "sources": [
+        { "path": "pythagoras/pi_rpc.py", "line": 25, "end_line": 55, "label": "JSONL stdio" }
+      ]
+    },
+    {
+      "id": "sqlite",
+      "type": "database",
+      "label": "SQLite WAL",
+      "sublabel": "/data/portal.db",
+      "sources": [
+        { "path": "pythagoras/db.py", "line": 443, "end_line": 465, "label": "append_event" }
+      ]
+    }
+  ],
+  "segments": [
+    { "from": 144, "to": 294, "label": "Accept prompt" },
+    { "from": 306, "to": 426, "label": "Stream & persist (portal may restart)" },
+    { "from": 438, "to": 584, "label": "Reconnect & replay" }
+  ],
+  "messages": [
+    {
+      "id": "submit-prompt",
+      "from": "browser",
+      "to": "portal",
+      "y": 176,
+      "label": "POST /sessions/:id/prompt",
+      "variant": "emphasis"
+    },
+    {
+      "id": "forward-prompt",
+      "from": "portal",
+      "to": "runner",
+      "y": 208,
+      "label": "prompt (Unix socket)",
+      "variant": "emphasis"
+    },
+    {
+      "id": "rpc-prompt",
+      "from": "runner",
+      "to": "pi",
+      "y": 240,
+      "label": "JSONL prompt cmd",
+      "variant": "emphasis"
+    },
+    {
+      "id": "ack-prompt",
+      "from": "portal",
+      "to": "browser",
+      "y": 276,
+      "label": "200 { status: running }",
+      "variant": "return"
+    },
+    {
+      "id": "pi-emits",
+      "from": "pi",
+      "to": "runner",
+      "y": 326,
+      "label": "agent & tool events",
+      "variant": "emphasis"
+    },
+    {
+      "id": "persist-event",
+      "from": "runner",
+      "to": "sqlite",
+      "y": 358,
+      "label": "INSERT events (seq)",
+      "variant": "default"
+    },
+    {
+      "id": "broadcast-event",
+      "from": "runner",
+      "to": "portal",
+      "y": 396,
+      "label": "broadcast live row",
+      "variant": "dashed"
+    },
+    {
+      "id": "reattach-runner",
+      "from": "portal",
+      "to": "runner",
+      "y": 460,
+      "label": "reattach active sessions",
+      "variant": "emphasis"
+    },
+    {
+      "id": "sse-reconnect",
+      "from": "browser",
+      "to": "portal",
+      "y": 494,
+      "label": "GET /events?since=seq",
+      "variant": "emphasis"
+    },
+    {
+      "id": "query-missed",
+      "from": "portal",
+      "to": "sqlite",
+      "y": 526,
+      "label": "SELECT seq > since",
+      "variant": "default"
+    },
+    {
+      "id": "replay-tail",
+      "from": "portal",
+      "to": "browser",
+      "y": 562,
+      "label": "SSE replay + caught-up + live",
+      "variant": "return"
+    }
+  ],
+  "activations": [
+    { "participant": "portal", "from": 172, "to": 282, "type": "backend" },
+    { "participant": "runner", "from": 204, "to": 420, "type": "messagebus" },
+    { "participant": "pi", "from": 236, "to": 408, "type": "backend" },
+    { "participant": "portal", "from": 456, "to": 570, "type": "backend" }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Non-Blocking Acceptance",
+      "items": [
+        "POST /prompt returns immediately once pi accepts the turn",
+        "Closing the browser tab never cancels server-side execution"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Restart Survival",
+      "items": [
+        "The runner daemon keeps pi running and appending to SQLite WAL during portal restarts",
+        "On reboot, SessionManager.attach_runner() adopts all active sessions"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Exact Replay + Live Tail",
+      "items": [
+        "Durable events carry monotonic positive seq cursors; extension dialogs use negative seq",
+        "Clients send ?since=<seq> to replay missed rows and continue live without duplicates"
+      ]
+    }
+  ]
+}

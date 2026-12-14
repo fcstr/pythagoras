@@ -1,0 +1,169 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Managed Agent Browser & CDP Isolation",
+    "output": "browser-addon/browser-addon.html",
+    "locale": "en",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/fcstr/pythagoras.git",
+      "revision": "d86d3d40ecc451c3b556e92e4ebe6af1302979a9"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "human",
+      "type": "external",
+      "label": "Operator Browser",
+      "sublabel": "sign in once by hand",
+      "sources": [
+        { "path": "web/src/components/BrowserPage.tsx", "line": 1, "end_line": 40, "label": "Browser UI page" }
+      ]
+    },
+    {
+      "id": "tls",
+      "type": "security",
+      "label": "HTTPS Reverse Proxy",
+      "sublabel": "Tailscale Serve / Caddy",
+      "tag": "isSecureContext",
+      "sources": [
+        { "path": "pythagoras/auth.py", "line": 68, "end_line": 78, "label": "X-Forwarded-Proto" }
+      ]
+    },
+    {
+      "id": "portal",
+      "type": "backend",
+      "label": "Pythagoras Portal",
+      "sublabel": "/browser-ui + allowlist",
+      "tag": "per-session toggle",
+      "sources": [
+        { "path": "pythagoras/browser_proxy.py", "line": 48, "end_line": 95, "label": "KasmVNC proxy" },
+        { "path": "pythagoras/api_browser.py", "line": 278, "end_line": 297, "label": "Allowlist & toggle" }
+      ]
+    },
+    {
+      "id": "mcp",
+      "type": "messagebus",
+      "label": "Playwright MCP",
+      "sublabel": "@playwright/mcp@0.0.79",
+      "tag": "no run_code_unsafe",
+      "sources": [
+        { "path": "pythagoras/api_browser.py", "line": 55, "end_line": 80, "label": "Pinned MCP config" }
+      ]
+    },
+    {
+      "id": "chromium",
+      "type": "cloud",
+      "label": "pythagoras-browser",
+      "sublabel": "Chromium + KasmVNC",
+      "tag": "CDP 127.0.0.1:9222",
+      "sources": [
+        { "path": "pythagoras/browser_service.py", "line": 30, "end_line": 52, "label": "Container spec" }
+      ]
+    },
+    {
+      "id": "profile",
+      "type": "database",
+      "label": "Profile Volume",
+      "sublabel": "pythagoras_browser-profile",
+      "tag": "persists logins",
+      "sources": [
+        { "path": "pythagoras/browser_service.py", "line": 33, "end_line": 34, "label": "BROWSER_VOLUME" }
+      ]
+    },
+    {
+      "id": "web",
+      "type": "external",
+      "label": "Target Websites",
+      "sublabel": "authenticated sessions",
+      "sources": [
+        { "path": "pythagoras/api_browser.py", "line": 278, "end_line": 286, "label": "Domain allowlist" }
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Host Loopback Network (127.0.0.1)",
+      "wraps": ["portal", "mcp", "chromium", "profile"]
+    },
+    {
+      "kind": "security-group",
+      "label": "Unauthenticated CDP Boundary (loopback only)",
+      "wraps": ["mcp", "chromium"]
+    }
+  ],
+  "connections": [
+    {
+      "id": "human-tls",
+      "from": "human",
+      "to": "tls",
+      "label": "HTTPS",
+      "variant": "security"
+    },
+    {
+      "id": "tls-portal",
+      "from": "tls",
+      "to": "portal",
+      "label": "X-Forwarded-Proto",
+      "variant": "security"
+    },
+    {
+      "id": "portal-vnc",
+      "from": "portal",
+      "to": "chromium",
+      "label": "KasmVNC :3011",
+      "variant": "default"
+    },
+    {
+      "id": "portal-mcp",
+      "from": "portal",
+      "to": "mcp",
+      "label": "pi-mcp-adapter",
+      "variant": "emphasis"
+    },
+    {
+      "id": "mcp-cdp",
+      "from": "mcp",
+      "to": "chromium",
+      "label": "CDP :9222",
+      "variant": "emphasis"
+    },
+    {
+      "id": "chromium-profile",
+      "from": "chromium",
+      "to": "profile",
+      "label": "cookies & state",
+      "variant": "default"
+    },
+    {
+      "id": "chromium-web",
+      "from": "chromium",
+      "to": "web",
+      "label": "browse",
+      "variant": "default"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "rose",
+      "title": "Zero Passwords in Model Context",
+      "items": [
+        "Sign in once via KasmVNC; cookies stay in pythagoras_browser-profile",
+        "CDP :9222 is unauthenticated and restricted to host loopback only"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Pinned & Token-Efficient MCP",
+      "items": [
+        "Browser -> Connect installs pinned @playwright/mcp@0.0.79 with --snapshot-mode none",
+        "browser_run_code_unsafe is excluded; browser access is opt-in per session/routine"
+      ]
+    }
+  ]
+}

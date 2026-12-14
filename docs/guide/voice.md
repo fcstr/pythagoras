@@ -24,6 +24,16 @@ not semantic prediction of sentence completion. Echo cancellation and noise
 suppression are requested from the browser; headphones work best when speaker
 audio is still picked up by your microphone.
 
+<ArchifyDiagram
+  name="voice-pipeline"
+  alt="Parallel voice control dataflow from browser Silero V5 VAD through Whisper.cpp transcription, Portal and pi RPC streaming, sentence chunking, Breeze audio.cpp synthesis, and Web Audio 24 kHz PCM playback"
+  caption="Parallel voice pipeline: speculative Whisper transcription, incremental sentence chunking, and streaming 24 kHz PCM synthesis."
+/>
+
+See [Voice latency profiling](/guide/voice-profiling) to measure per-stage turn
+latency in the browser, and [Voice pipeline comparison](/guide/voice-comparison)
+for sequential vs parallel benchmarking flags.
+
 VAD runs locally in your browser. Its pinned model and WebAssembly runtime are
 served by Pythagoras, with no CDN dependency or extra Cortex GPU allocation.
 Whisper receives rolling snapshots while you speak (roughly every two seconds),

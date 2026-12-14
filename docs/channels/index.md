@@ -17,11 +17,11 @@ So the channel package supplies a **session key** for every message — whatever
 identifies a conversation on that platform — and the portal turns each key into
 its own isolated session, all rooted at `agentHome`.
 
-```
-Telegram ─┬─ chat:-100987  ──▶  session  "Engineering"
-          └─ chat:12345    ──▶  session  "DM"
-Discord  ──── channel:987  ──▶  session  "#ops"
-```
+<ArchifyDiagram
+  name="channels-and-people"
+  alt="Workflow showing chat platforms entering the Channel Supervisor, passing through the People Roster stranger gate and approval replies, scoping sessions by slug and key, and relaying replies"
+  caption="Inbound channel messages pass through the supervisor, People identity gate, and slug-scoped session routing before replies stream back."
+/>
 
 Keys are prefixed with the channel's **slug**, so two channels both picking
 `general` stay separate.
@@ -55,7 +55,10 @@ Four ship in the repo, between them covering every shape a transport takes:
 | `pythagoras-channel-webhook` | A listener | POST a message, the reply comes back in the response. |
 
 None of them needs a dependency: `fetch` and `WebSocket` are both globals on
-Node 22, which the portal requires anyway.
+Node 22, which ships in the image alongside Python 3. The Python portal runs
+Node/ESM channel packages over a lightweight stdio JSON-lines bridge and also
+loads native Python channel modules (`channel.py` exporting `manifest` and
+`start`).
 
 ::: tip Why Telegram polls and the others do not
 Telegram's Bot API offers two delivery modes — `getUpdates`, or a webhook it

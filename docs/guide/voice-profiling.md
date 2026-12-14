@@ -10,4 +10,10 @@ Whisper upstream duration and TTS upstream-header/busy-retry durations come from
 
 Playback timestamps include the actual Web Audio scheduled start plus browser-reported output latency. This estimates device output; it does not measure speaker acoustics, Bluetooth delays reliably, or leading silence in generated audio. For exact acoustic end-to-end latency, record microphone speech and output loopback on the same clock and locate the first non-silent reply sample.
 
-Warm and cold tests should be recorded separately. Capture 5–10 representative turns, then compare medians and slow outliers with the same model/context/voice settings. No live Cortex performance figures have been collected for this change while the host is down due to the power cut.
+Warm and cold tests should be recorded separately. Capture 5–10 representative
+turns, then compare medians and slow outliers with the same model, context, and
+voice settings.
+
+See [Voice control](/guide/voice) for the runtime architecture and
+[Voice pipeline comparison](/guide/voice-comparison) for side-by-side
+benchmarking flags.

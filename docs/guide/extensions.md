@@ -52,21 +52,22 @@ models:
 llama-server=http://192.168.1.101:8080 / qwen36-35b-a3b-mtp   64000 ctx
 ```
 
-Those models only exist once extensions are bound, which is later than session
-creation — the portal handles that, but it is worth knowing when a local model
-seems not to stick.
+The portal selects the requested model via RPC `set_model` after `pi --mode rpc`
+loads extensions, so extension-registered providers resolve cleanly and an
+offline local server falls back instead of crashing the session on startup.
 
-## Built-in skills
+## Built-in and custom skills
 
-The portal ships skills of its own, loaded from the image rather than installed,
-so they are there without anyone adding them. They appear in Settings → Skills
-under "Built in and from packages", read-only — editing one in place would be
-lost on the next deploy without saying so.
+Open **Settings → Skills** to manage procedures the agent reads on demand:
 
-There is one so far. **`skill-creator`** teaches the agent to write skills: the
-format, the frontmatter and the ways it silently fails, how to split detail into
-supporting files, and where to write one so it loads. Ask the agent to remember
-a procedure and it has somewhere to put it.
+- **Built-in and package skills** load from the image or installed packages and
+  appear read-only (editing them in place would be lost on rebuild). Pythagoras
+  ships **`skill-creator`**, which teaches the agent how to author valid skills,
+  split supporting references, and avoid silent frontmatter mistakes.
+- **Local skills** can be created, edited in place, enabled or disabled, and
+  deleted directly in the UI.
+- **Git imports** let you preview and import skills from a Git repository and
+  re-sync individual imported skills later from their recorded upstream source.
 
 ::: tip A skills directory holds directories
 pi treats any `.md` file sitting directly in a skills root as a skill in its own

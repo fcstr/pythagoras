@@ -28,9 +28,16 @@ Then:
 docker compose up -d --build
 ```
 
-The portal listens on `:4100`. Compose uses `network_mode: host`, so it binds
-that port directly on the host — which is also what lets pi reach a llama-server
-running on the same machine at `localhost`.
+The portal listens on `:4100`. Compose starts **two containers** sharing the
+`portal-data` volume and `network_mode: host`:
+
+- `pythagoras-runner` (`python3 -m pythagoras.runner`) — owns all running
+  `pi --mode rpc` processes and writes durable events to SQLite.
+- `pythagoras` (`python3 -m pythagoras`) — serves the web UI, HTTP API, SSE
+  streams, channels, routines, and add-on proxies.
+
+Because both use host networking, the portal binds `:4100` directly on the host
+and `pi` reaches local services such as a `llama-server` at `127.0.0.1`.
 
 ## Installing add-ons
 
@@ -42,6 +49,12 @@ To install Browser or Voice from Settings:
 Follow [Docker add-ons](/guide/add-ons) for installation, controls, storage and cleanup.
 
 ## Updating
+
+For prebuilt GHCR images or git source checkouts, open **Settings → Updates**
+to apply new `v*` release tags without interrupting active `pi` sessions — see
+[Live updates & persistent runner](/guide/updates).
+
+For local Docker Compose builds:
 
 ```bash
 git pull && docker compose up -d --build
@@ -57,13 +70,14 @@ rebuild.
 | --- | --- |
 | `/data` | Everything stateful — see below |
 | `/workspaces` | The directories pi works in, mounted from `WORKSPACES_DIR` |
-| `/var/run/docker.sock` | Managed Browser/Voice add-ons and `EXECUTOR=container` |
+| `/var/run/docker.sock` | Managed Browser/Voice add-ons, Docker auto-updates, and `EXECUTOR=container` |
 
 Inside `/data`:
 
 | Path | Holds |
 | --- | --- |
-| `/data/portal.db` | Sessions, event log, channels, settings |
+| `/data/portal.db` | Sessions, event log, canvases, channels, routines, people, settings |
+| `/data/run/runner.sock` | Unix domain socket connecting `pythagoras` to `pythagoras-runner` |
 | `/data/sessions/<id>` | Per-session working area |
 | `/data/home` | `HOME` for pi — `~/.pi/agent`, its settings and packages |
 | `/data/channels` | Installed third-party channel packages |
@@ -107,9 +121,12 @@ Everything here is optional except the password.
 | --- | --- | --- |
 | `PORTAL_PASSWORD` | — | Required. The single login password. |
 | `PORTAL_SECRET` | random | Signs the session cookie. Set it to survive restarts. |
-| `PORT` | `4100` | Port to listen on. |
+| `PORT` | `4100` (Compose) / `3000` (direct) | Port to listen on. |
 | `EXECUTOR` | `host` | `host` or `container` — see [Architecture](/reference/architecture#executors). |
-| `WORKSPACE_ROOT` | `/workspaces` | Where workspaces live inside the container. |
+| `RUNNER_SOCKET` | `/data/run/runner.sock` | Unix socket connecting the portal to `pythagoras-runner`. |
+| `RUNNER_AUTOSTART` | `0` (Compose) / `1` (direct) | Auto-start a detached runner when running natively outside Compose. |
+| `PORTAL_CONTAINER_NAME` | `pythagoras` | Portal container name (shared by managed Voice networking and Docker updates). |
+| `WORKSPACE_ROOT` | `/workspaces` | Where workspaces live inside the container (bound from `WORKSPACES_DIR` in Compose). |
 | `CHANNELS_DIR` | `/data/channels` | Where third-party channel packages install. |
 | `AGENT_HOME` | `/data/agent-home` | The agent session's working directory. |
 | `PI_PROVIDER` | — | Overrides pi's `defaultProvider`. |
@@ -119,24 +136,37 @@ Everything here is optional except the password.
 The three `PI_*` variables are **overrides, not defaults**. Leave them empty and
 pi's own `settings.json` decides — see
 [the resolution order](/guide/settings#where-a-model-comes-from). They are empty
-in the compose file for exactly that reason.
+in `docker-compose.yml` for that reason.
 
-Provider credentials (`OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`, and anything
-else pi understands) pass straight through to pi.
+Provider credentials (`OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`,
+`GEMINI_API_KEY`, `GOOGLE_API_KEY`, `OPENAI_API_KEY`, and anything else pi
+understands) are forwarded to both the portal and `pythagoras-runner`.
+
+See [Configuration](/reference/configuration) for the full variable reference.
 
 ## Portainer
 
-`docker-compose.portainer.yml` pulls a prebuilt image from GHCR instead of
-building locally. Point a Portainer stack at it and set the same environment
-variables.
+`docker-compose.portainer.yml` pulls the prebuilt `ghcr.io/fcstr/pythagoras`
+image for both `pythagoras-runner` and `pythagoras` instead of building locally
+(and enables automatic `docker` mode in **Settings → Updates**). Point a
+Portainer stack at it and set your environment variables. Note that the
+Portainer file sets default fallbacks for `PI_PROVIDER`, `PI_MODEL`, and
+`PI_THINKING_LEVEL` unless you override or clear them.
 
 ## Running from source
 
-Node 22.19 or newer — pi requires it.
+Requires **Python 3.11+** (backend and runner daemon) and **Node 22.19+**
+(`pi` and building the React front end).
 
 ```bash
 npm install
-npm run dev:server   # API on :4100
+npm run dev          # builds web/dist if needed, then runs python3 -m pythagoras on :3000
+```
+
+Or with Vite hot reload during frontend development:
+
+```bash
+npm run dev:server   # Python API on :3000 (set PORT=4100 if preferred)
 npm run dev:web      # Vite dev server, proxying to it
 ```
 

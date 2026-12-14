@@ -1,15 +1,18 @@
 import { defineConfig } from "vitepress";
 
+const base = process.env.DOCS_BASE ?? "/pythagoras/";
+const basePrefix = base.endsWith("/") ? base : `${base}/`;
+
 export default defineConfig({
   title: "Pythagoras",
   // Project pages serve from /<repo>/, so every asset and link needs the
   // prefix. Overridable for a custom domain, where the site is at the root.
-  base: process.env.DOCS_BASE ?? "/pythagoras/",
+  base: basePrefix,
   description: "A hosted web portal for the pi coding agent",
   lastUpdated: true,
   cleanUrls: true,
 
-  head: [["link", { rel: "icon", type: "image/png", href: "/pythagoras/favicon.png" }]],
+  head: [["link", { rel: "icon", type: "image/png", href: `${basePrefix}favicon.png` }]],
 
   themeConfig: {
     logo: "/logo.png",
@@ -26,6 +29,7 @@ export default defineConfig({
         items: [
           { text: "What is Pythagoras", link: "/guide/what-is-pythagoras" },
           { text: "Deploying", link: "/guide/deploying" },
+          { text: "Live updates", link: "/guide/updates" },
           { text: "Sessions", link: "/guide/sessions" },
           { text: "Slash commands", link: "/guide/commands" },
           { text: "Routines", link: "/guide/routines" },
@@ -36,6 +40,8 @@ export default defineConfig({
           { text: "The agent's browser", link: "/guide/browser" },
           { text: "Docker add-ons", link: "/guide/add-ons" },
           { text: "Voice control", link: "/guide/voice" },
+          { text: "Voice latency profiling", link: "/guide/voice-profiling" },
+          { text: "Voice pipeline comparison", link: "/guide/voice-comparison" },
           { text: "Session canvases", link: "/guide/canvases" },
         ],
       },
