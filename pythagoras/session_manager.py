@@ -86,6 +86,8 @@ EPHEMERAL_EVENTS = {
     # Interactive QuestionCard requests/cancellations (also queryable via HTTP on reload).
     "user_question_request",
     "user_question_cancel",
+    # Live Kanban tool updates so a chat's Board side panel refreshes immediately.
+    "kanban_update",
 }
 
 SETTLE_TIMEOUT_MS = 15 * 60_000
@@ -374,6 +376,7 @@ class SessionManager:
             "excludeTools": exclude_tools,
             "askUserEnabled": session_kind == "task" and not session.get("parent_id"),
             "chatHistoryEnabled": session_kind in ("task", "agent"),
+            "kanbanEnabled": session_kind in ("task", "agent", "routine"),
             "provider": provider,
             "model": model,
             "thinkingLevel": session.get("thinking_level") or settings.get("thinkingLevel"),

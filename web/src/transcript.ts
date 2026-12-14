@@ -3,7 +3,14 @@ import type { PortalEvent } from "./api";
 export type Item =
   | { kind: "user"; id: string; text: string; audio?: boolean }
   | { kind: "assistant"; id: string; text: string; thinking: string; done: boolean; audio?: boolean }
-  | { kind: "tool"; id: string; name: string; status: "running" | "done" | "error"; detail?: string }
+  | {
+      kind: "tool";
+      id: string;
+      name: string;
+      status: "running" | "done" | "error";
+      detail?: string;
+      details?: Record<string, any>;
+    }
   | { kind: "notice"; id: string; text: string; tone: "info" | "error" };
 
 /**
@@ -100,6 +107,9 @@ export function buildTranscript(events: PortalEvent[]): Item[] {
           const it = items[i];
           if (it.kind === "tool" && it.status === "running" && it.name === name) {
             it.status = p.isError || p.error ? "error" : "done";
+            if (p.result && typeof p.result === "object" && p.result.details && typeof p.result.details === "object") {
+              it.details = p.result.details as Record<string, any>;
+            }
             break;
           }
         }

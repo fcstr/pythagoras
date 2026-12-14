@@ -240,6 +240,50 @@ CREATE TABLE IF NOT EXISTS chat_modes (
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+CREATE TABLE IF NOT EXISTS kanban_boards (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  workspace TEXT NOT NULL DEFAULT '',
+  version INTEGER NOT NULL DEFAULT 1,
+  position INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS kanban_columns (
+  id TEXT PRIMARY KEY,
+  board_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  position INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_kanban_columns_board ON kanban_columns(board_id, position);
+
+CREATE TABLE IF NOT EXISTS kanban_cards (
+  id TEXT PRIMARY KEY,
+  board_id TEXT NOT NULL,
+  column_id TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  labels TEXT NOT NULL DEFAULT '[]',
+  assignee TEXT NOT NULL DEFAULT '',
+  priority TEXT NOT NULL DEFAULT '',
+  due TEXT,
+  archived INTEGER NOT NULL DEFAULT 0,
+  session_id TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  activity TEXT NOT NULL DEFAULT '[]'
+);
+CREATE INDEX IF NOT EXISTS idx_kanban_cards_board ON kanban_cards(board_id, column_id, position);
+
+CREATE TABLE IF NOT EXISTS kanban_session_boards (
+  session_id TEXT PRIMARY KEY,
+  board_id TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
 """
 
 
@@ -549,6 +593,8 @@ def delete_sessions(session_ids: list[str]) -> list[str]:
             for sid in all_ids:
                 d.execute("DELETE FROM canvases WHERE session_id = ?", (sid,))
                 d.execute("DELETE FROM events WHERE session_id = ?", (sid,))
+                d.execute("DELETE FROM kanban_session_boards WHERE session_id = ?", (sid,))
+                d.execute("UPDATE kanban_cards SET session_id = NULL WHERE session_id = ?", (sid,))
                 d.execute("DELETE FROM sessions WHERE id = ?", (sid,))
             d.execute("COMMIT")
         except Exception:

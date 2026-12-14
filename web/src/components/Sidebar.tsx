@@ -9,6 +9,7 @@ import {
   LuCornerDownRight,
   LuFolderKanban,
   LuGlobe,
+  LuKanban,
   LuMessagesSquare,
   LuPanelLeftClose,
   LuPanelLeftOpen,
@@ -71,7 +72,7 @@ export function Sidebar({
   executor: string;
   activeId: string | null;
   /** Which top-level destination is showing, so the nav can mark it. */
-  view: "chat" | "sessions" | "projects" | "agent" | "routines" | "browser" | "audit";
+  view: "chat" | "sessions" | "projects" | "boards" | "agent" | "routines" | "browser" | "audit";
   /** Whether the optional browser service is there at all. */
   hasBrowser: boolean;
   onSelect: (id: string) => void;
@@ -83,7 +84,7 @@ export function Sidebar({
   onOpenSettings: () => void;
   onOpenFolder: (folderKey: string) => void;
   onNavigate: (
-    to: "sessions" | "projects" | "agent" | "routines" | "browser" | "audit",
+    to: "sessions" | "projects" | "boards" | "agent" | "routines" | "browser" | "audit",
   ) => void;
 }) {
   const [collapsed, setCollapsed] = useState(
@@ -294,6 +295,12 @@ export function Sidebar({
             label="Projects"
             onClick={() => onNavigate("projects")}
             active={view === "projects"}
+          />
+          <NavItem
+            icon={<LuKanban />}
+            label="Boards"
+            onClick={() => onNavigate("boards")}
+            active={view === "boards"}
           />
           <NavItem
             icon={<LuBot />}
