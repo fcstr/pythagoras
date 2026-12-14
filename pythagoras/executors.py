@@ -120,15 +120,31 @@ def _pi_args(opts: dict, session_dir: str, *, host: bool = True) -> list[str]:
     if host:
         for ctx_file in agent_context_files(opts.get("agentHome"), opts.get("role")):
             args.extend(["--append-system-prompt", ctx_file])
+        mode_instr = (opts.get("modeInstructions") or "").strip()
+        if mode_instr:
+            args.extend(["--append-system-prompt", mode_instr])
+        excluded = [str(t).strip() for t in (opts.get("excludeTools") or []) if str(t).strip()]
+        excluded_set = set(excluded)
         if opts.get("sessionKind") == "heartbeat":
             args.extend(["--tools", "read,grep,find,ls"])
             ext = os.path.join(_PI_EXTENSIONS_DIR, "heartbeat-note.mjs")
             if os.path.isfile(ext):
                 args.extend(["-e", ext])
-        elif opts.get("subagentEnabled"):
-            ext = os.path.join(_PI_EXTENSIONS_DIR, "subagent.mjs")
-            if os.path.isfile(ext):
-                args.extend(["-e", ext])
+        else:
+            if excluded:
+                args.extend(["--exclude-tools", ",".join(excluded)])
+            if opts.get("subagentEnabled") and not ({"subagent", "subagents"} <= excluded_set):
+                ext = os.path.join(_PI_EXTENSIONS_DIR, "subagent.mjs")
+                if os.path.isfile(ext):
+                    args.extend(["-e", ext])
+            if opts.get("askUserEnabled") and "ask_user" not in excluded_set:
+                ext = os.path.join(_PI_EXTENSIONS_DIR, "ask-user.mjs")
+                if os.path.isfile(ext):
+                    args.extend(["-e", ext])
+            if opts.get("chatHistoryEnabled") and "chat_history" not in excluded_set:
+                ext = os.path.join(_PI_EXTENSIONS_DIR, "chat-history.mjs")
+                if os.path.isfile(ext):
+                    args.extend(["-e", ext])
     return args
 
 

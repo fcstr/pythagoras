@@ -1,6 +1,13 @@
-import { LuGlobe } from "react-icons/lu";
+import { LuGlobe, LuSparkles, LuWrench } from "react-icons/lu";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { api, type PiConfig, type PiModel, type Session } from "../api";
+import {
+  api,
+  type ChatMode,
+  type PiConfig,
+  type PiModel,
+  type Session,
+  type SessionToolsView,
+} from "../api";
 import { ContextPill } from "./ContextPill";
 
 /**
@@ -136,8 +143,58 @@ export function ComposerBar({
   const [cfg, setCfg] = useState<PiConfig>(() => seed(session));
   /** True while a catalogue fetch is in flight — not "has one ever run". */
   const [loadingCatalogue, setLoadingCatalogue] = useState(false);
-  const [open, setOpen] = useState<null | "model" | "effort">(null);
+  const [open, setOpen] = useState<null | "model" | "effort" | "mode" | "tools">(null);
   const [browser, setBrowser] = useState(false);
+  const [modes, setModes] = useState<ChatMode[]>([]);
+  const [toolsView, setToolsView] = useState<SessionToolsView | null>(null);
+  const [modeId, setModeId] = useState<string>(session.mode || "standard");
+
+  useEffect(() => {
+    setModeId(session.mode || "standard");
+    api
+      .modes()
+      .then((r) => setModes(r.modes))
+      .catch(() => {});
+    api
+      .sessionTools(sessionId)
+      .then((t) => {
+        setToolsView(t);
+        setModeId(t.mode);
+      })
+      .catch(() => setToolsView(null));
+  }, [sessionId, session.mode]);
+
+  const activeMode = modes.find((m) => m.id === modeId);
+  const offCount = toolsView ? toolsView.tools.filter((t) => !t.enabled).length : 0;
+
+  const selectMode = async (id: string) => {
+    setBusy(true);
+    setConfigError(null);
+    try {
+      const r = await api.setSessionMode(sessionId, id);
+      setModeId(r.mode);
+      setToolsView(r.tools);
+      setOpen(null);
+      await load();
+    } catch (e) {
+      setConfigError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleTool = async (toolName: string, nextEnabled: boolean) => {
+    setBusy(true);
+    setConfigError(null);
+    try {
+      const next = await api.toggleSessionTool(sessionId, toolName, nextEnabled);
+      setToolsView(next);
+    } catch (e) {
+      setConfigError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
   const [hasBrowser, setHasBrowser] = useState(false);
 
   // The browser is optional and its answer changes only when somebody starts a
@@ -341,6 +398,38 @@ export function ComposerBar({
         >
           {cfg.state.thinkingLevel}
         </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => setOpen(open === "mode" ? null : "mode")}
+          className={`inline-flex max-w-[140px] items-center gap-1 truncate rounded-lg px-2 py-1 transition disabled:opacity-50 ${
+            open === "mode"
+              ? "bg-fg/10 text-fg"
+              : modeId !== "standard"
+                ? "bg-accent/12 text-accent hover:bg-accent/20"
+                : "text-fg-subtle hover:bg-fg/5 hover:text-fg-muted"
+          }`}
+          title="Chat mode"
+        >
+          <LuSparkles className="h-3 w-3 shrink-0" />
+          <span className="truncate">{activeMode?.name ?? modeId}</span>
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => setOpen(open === "tools" ? null : "tools")}
+          className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 transition disabled:opacity-50 ${
+            open === "tools"
+              ? "bg-fg/10 text-fg"
+              : offCount > 0
+                ? "bg-warn/12 text-warn hover:bg-warn/20"
+                : "text-fg-subtle hover:bg-fg/5 hover:text-fg-muted"
+          }`}
+          title="Per-chat tool switches"
+        >
+          <LuWrench className="h-3 w-3 shrink-0" />
+          {offCount > 0 && <span className="text-[10px] tabular-nums">{offCount} off</span>}
+        </button>
         {/* Only where there is a browser to grant. On a deployment without the
             optional service this is not a disabled control, it is nothing. */}
         {hasBrowser && (
@@ -450,6 +539,76 @@ export function ComposerBar({
               </div>
             </>
           )}
+        </div>
+      )}
+
+      {/* Mode picker */}
+      {open === "mode" && (
+        <div className="absolute bottom-full left-0 mb-2 w-72 overflow-hidden rounded-xl border border-line bg-surface py-1 shadow-pop">
+          <p className="px-3 py-1 text-[11px] text-fg-subtle">Chat mode</p>
+          {modes.map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              onClick={() => void selectMode(m.id)}
+              className="flex w-full items-start gap-2 px-3 py-2 text-left transition hover:bg-raised"
+            >
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5">
+                  <span className="truncate text-sm text-fg">{m.name}</span>
+                  {m.toolsOff.length > 0 && (
+                    <span className="rounded bg-warn/10 px-1 py-0.5 text-[9px] text-warn">
+                      {m.toolsOff.length} off
+                    </span>
+                  )}
+                </div>
+                {m.description && (
+                  <p className="line-clamp-2 text-[11px] text-fg-faint">{m.description}</p>
+                )}
+              </div>
+              {m.id === modeId && <span className="mt-0.5 text-accent">✓</span>}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Per-chat tool switches */}
+      {open === "tools" && toolsView && (
+        <div className="absolute bottom-full left-0 mb-2 max-h-80 w-72 overflow-y-auto rounded-xl border border-line bg-surface p-2 shadow-pop">
+          <div className="mb-1 flex items-center justify-between px-1">
+            <p className="text-[11px] font-medium text-fg-subtle">Tools in this chat</p>
+            <span className="text-[10px] text-fg-faint">mode: {toolsView.modeName}</span>
+          </div>
+          <div className="space-y-1">
+            {toolsView.tools.map((t) => (
+              <button
+                key={t.name}
+                type="button"
+                disabled={busy}
+                onClick={() => void toggleTool(t.name, !t.enabled)}
+                className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-fg/5 disabled:opacity-50"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-mono text-xs text-fg">{t.name}</span>
+                    <span className="text-[10px] text-fg-faint">{t.group}</span>
+                  </div>
+                  <p className="truncate text-[10px] text-fg-subtle">{t.description}</p>
+                </div>
+                <span
+                  className={`relative h-4 w-7 shrink-0 rounded-full transition ${
+                    t.enabled ? "bg-accent" : "bg-raised"
+                  }`}
+                >
+                  <span
+                    className={`absolute top-0.5 h-3 w-3 rounded-full bg-white transition-all ${
+                      t.enabled ? "left-3.5" : "left-0.5"
+                    }`}
+                  />
+                </span>
+              </button>
+            ))}
+          </div>
         </div>
       )}
 

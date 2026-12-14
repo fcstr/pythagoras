@@ -15,6 +15,7 @@ import {
   LuRefreshCw,
   LuServer,
   LuSlidersHorizontal,
+  LuSparkles,
   LuTrash2,
   LuTriangleAlert,
   LuUsers,
@@ -23,6 +24,7 @@ import { api, type ExtensionInfo, type GlobalSettings, type ReportTarget, type R
 import { ChannelsPanel } from "./ChannelsPanel";
 import { SkillsPanel } from "./SkillsPanel";
 import { McpPanel } from "./McpPanel";
+import { ModesPanel } from "./ModesPanel";
 import { KeepRecent, formatTokens, useKeepRecentSave } from "./KeepRecent";
 import { PeoplePanel } from "./PeoplePanel";
 import { PortalExtensions } from "./PortalExtensions";
@@ -32,6 +34,7 @@ import { Modal } from "./Modal";
 
 export type Tab =
   | "general"
+  | "modes"
   | "subagents"
   | "channels"
   | "people"
@@ -51,6 +54,12 @@ const TABS: { id: Tab; label: string; icon: ReactNode; hint: string }[] = [
     label: "General",
     icon: <LuSlidersHorizontal />,
     hint: "Defaults applied to new sessions",
+  },
+  {
+    id: "modes",
+    label: "Modes",
+    icon: <LuSparkles />,
+    hint: "Built-in and custom chat modes with instructions, tools, and temperature",
   },
   {
     id: "subagents",
@@ -180,6 +189,7 @@ export function ConfigModal({
       )}
 
       {nav.kind === "tab" && nav.id === "general" && <GeneralPanel onError={setError} />}
+      {nav.kind === "tab" && nav.id === "modes" && <ModesPanel onError={setError} />}
       {nav.kind === "tab" && nav.id === "subagents" && <SubagentSettingsPanel onError={setError} />}
       {nav.kind === "tab" && nav.id === "channels" && <ChannelsPanel onError={setError} />}
       {nav.kind === "tab" && nav.id === "people" && <PeoplePanel onError={setError} />}

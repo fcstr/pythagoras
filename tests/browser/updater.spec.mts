@@ -53,6 +53,11 @@ test("updates panel checks tags, saves policy, recovers from error, and reloads 
       },
     }),
   );
+  await page.route("**/api/modes", (r) => r.fulfill({ json: { modes: [], tools: [] } }));
+  await page.route("**/api/sessions/*/tools", (r) =>
+    r.fulfill({ json: { mode: "standard", modeName: "Standard", excluded: [], toolsOff: [], toolsOn: [], tools: [] } }),
+  );
+  await page.route("**/api/sessions/*/user-questions", (r) => r.fulfill({ json: { questions: [] } }));
   await page.route("**/api/browser", (r) => r.fulfill({ json: { running: false, sessions: [], routines: [] } }));
   await page.route("**/api/extensions", (r) => r.fulfill({ json: { extensions: [], settingsPath: "/tmp/settings.json" } }));
 

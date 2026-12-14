@@ -201,7 +201,12 @@ class PiRpcClient:
         """Submit a prompt. Returns as soon as pi accepts it — the actual work
         streams back as events, which is what lets a task keep running after
         the browser that started it has gone away."""
-        res = self.send("prompt", {"message": message})
+        payload: dict[str, Any] = {"message": message}
+        opts = options or {}
+        behavior = opts.get("streamingBehavior")
+        if behavior in ("steer", "followUp"):
+            payload["streamingBehavior"] = behavior
+        res = self.send("prompt", payload)
         if res.get("success") is False:
             raise PiError(res.get("error") or "pi rejected the prompt")
 

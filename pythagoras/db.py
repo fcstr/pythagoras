@@ -44,7 +44,10 @@ CREATE TABLE IF NOT EXISTS sessions (
   agent_id TEXT,
   parent_id TEXT,
   listed INTEGER NOT NULL DEFAULT 1,
-  creator TEXT
+  creator TEXT,
+  mode TEXT,
+  tools_off TEXT NOT NULL DEFAULT '',
+  tools_on TEXT NOT NULL DEFAULT ''
 );
 -- The index on (channel_id, channel_key) is created in migrate(), not here.
 -- CREATE TABLE IF NOT EXISTS is a no-op against an existing table, so on an
@@ -222,6 +225,21 @@ CREATE TABLE IF NOT EXISTS activity (
   read_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_activity_agent ON activity(agent_id, at DESC);
+
+CREATE TABLE IF NOT EXISTS chat_modes (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  instructions TEXT NOT NULL DEFAULT '',
+  tools_off TEXT NOT NULL DEFAULT '',
+  tools_on TEXT NOT NULL DEFAULT '',
+  provider TEXT,
+  model TEXT,
+  thinking_level TEXT,
+  temperature REAL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 """
 
 
@@ -310,6 +328,12 @@ def _migrate(d: sqlite3.Connection) -> None:
         d.execute("ALTER TABLE sessions ADD COLUMN listed INTEGER NOT NULL DEFAULT 1")
     if "creator" not in names:
         d.execute("ALTER TABLE sessions ADD COLUMN creator TEXT")
+    if "mode" not in names:
+        d.execute("ALTER TABLE sessions ADD COLUMN mode TEXT")
+    if "tools_off" not in names:
+        d.execute("ALTER TABLE sessions ADD COLUMN tools_off TEXT NOT NULL DEFAULT ''")
+    if "tools_on" not in names:
+        d.execute("ALTER TABLE sessions ADD COLUMN tools_on TEXT NOT NULL DEFAULT ''")
     d.execute("CREATE INDEX IF NOT EXISTS idx_sessions_parent ON sessions(parent_id)")
     # The key already carries its channel's slug, so it is unique on its own.
     d.execute(
@@ -376,11 +400,13 @@ def create_session(row: dict) -> None:
             "INSERT INTO sessions ("
             "id, title, workspace, executor, kind, channel_slug, channel_key, "
             "routine_slug, auto_title, agent_id, parent_id, listed, creator, "
-            "provider, model, thinking_level, role, last_person_key"
+            "provider, model, thinking_level, role, last_person_key, "
+            "mode, tools_off, tools_on"
             ") VALUES ("
             ":id, :title, :workspace, :executor, :kind, :channel_slug, :channel_key, "
             ":routine_slug, :auto_title, :agent_id, :parent_id, :listed, :creator, "
-            ":provider, :model, :thinking_level, :role, :last_person_key"
+            ":provider, :model, :thinking_level, :role, :last_person_key, "
+            ":mode, :tools_off, :tools_on"
             ")",
             {
                 "kind": "task",
@@ -397,6 +423,9 @@ def create_session(row: dict) -> None:
                 "thinking_level": None,
                 "role": "primary",
                 "last_person_key": None,
+                "mode": None,
+                "tools_off": "",
+                "tools_on": "",
                 **row,
             },
         )
@@ -473,6 +502,7 @@ def get_session(session_id: str) -> Optional[dict]:
 _UPDATABLE = (
     "title", "status", "last_error", "provider", "model",
     "thinking_level", "pinned", "auto_title", "pi_session_file", "agent_id", "listed",
+    "mode", "tools_off", "tools_on",
 )
 
 

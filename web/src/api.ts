@@ -25,6 +25,57 @@ export interface Session {
   listed?: boolean;
   /** Who created this chat (e.g. "subagent"). */
   creator?: string | null;
+  /** Active chat mode id (null = "standard"). */
+  mode?: string | null;
+  tools_off?: string;
+  tools_on?: string;
+}
+
+export interface ChatMode {
+  id: string;
+  name: string;
+  builtin: boolean;
+  description: string;
+  instructions: string;
+  toolsOff: string[];
+  toolsOn: string[];
+  provider: string | null;
+  model: string | null;
+  thinkingLevel: string | null;
+  temperature: number | null;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface ToolInfo {
+  name: string;
+  group: string;
+  description: string;
+}
+
+export interface ToolSwitchItem extends ToolInfo {
+  enabled: boolean;
+  disabledByMode: boolean;
+  overridden: boolean;
+}
+
+export interface SessionToolsView {
+  mode: string;
+  modeName: string;
+  excluded: string[];
+  toolsOff: string[];
+  toolsOn: string[];
+  tools: ToolSwitchItem[];
+}
+
+export interface UserQuestion {
+  id: string;
+  sessionId: string;
+  question: string;
+  options: string[];
+  allowCustom: boolean;
+  multiple: boolean;
+  createdAt: string;
 }
 
 export type SubagentStatus = "queued" | "running" | "done" | "stopped" | "error";
@@ -307,10 +358,18 @@ export const api = {
   renameSession: (id: string, title: string) =>
     json<Session>(`/api/sessions/${id}`, { method: "PATCH", body: JSON.stringify({ title }) }),
   deleteSession: (id: string) => json<{ ok: true }>(`/api/sessions/${id}`, { method: "DELETE" }),
-  prompt: (id: string, message: string, options?: { voice?: boolean }) =>
+  prompt: (
+    id: string,
+    message: string,
+    options?: { voice?: boolean; deliver?: "steer" | "followUp" }
+  ) =>
     json<{ ok: true }>(`/api/sessions/${id}/prompt`, {
       method: "POST",
-      body: JSON.stringify({ message, ...(options?.voice ? { voice: true } : {}) }),
+      body: JSON.stringify({
+        message,
+        ...(options?.voice ? { voice: true } : {}),
+        ...(options?.deliver ? { deliver: options.deliver } : {}),
+      }),
     }),
   respondUi: (sessionId: string, id: string, payload: { value?: unknown; cancelled?: boolean }) =>
     json<{ ok: boolean }>(`/api/sessions/${sessionId}/ui-response`, {
@@ -636,6 +695,64 @@ export const api = {
     json<{ ok: true; id: string; status: SubagentStatus; pool: SubagentPool }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/subagents/${encodeURIComponent(childId)}/stop`,
       { method: "POST" }
+    ),
+
+  modes: () => json<{ modes: ChatMode[]; tools: ToolInfo[] }>("/api/modes"),
+  createMode: (input: {
+    name: string;
+    description?: string;
+    instructions?: string;
+    toolsOff?: string[];
+    provider?: string | null;
+    model?: string | null;
+    thinkingLevel?: string | null;
+    temperature?: number | null;
+  }) => json<ChatMode>("/api/modes", { method: "POST", body: JSON.stringify(input) }),
+  updateMode: (
+    id: string,
+    patch: {
+      name?: string;
+      description?: string;
+      instructions?: string;
+      toolsOff?: string[];
+      provider?: string | null;
+      model?: string | null;
+      thinkingLevel?: string | null;
+      temperature?: number | null;
+    }
+  ) =>
+    json<ChatMode>(`/api/modes/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+  deleteMode: (id: string) =>
+    json<{ ok: true }>(`/api/modes/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+  setSessionMode: (sessionId: string, mode: string) =>
+    json<{ mode: string; modeName: string; tools: SessionToolsView }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/mode`,
+      { method: "PUT", body: JSON.stringify({ mode }) }
+    ),
+  sessionTools: (sessionId: string) =>
+    json<SessionToolsView>(`/api/sessions/${encodeURIComponent(sessionId)}/tools`),
+  toggleSessionTool: (sessionId: string, tool: string, enabled: boolean) =>
+    json<SessionToolsView>(`/api/sessions/${encodeURIComponent(sessionId)}/tools`, {
+      method: "PUT",
+      body: JSON.stringify({ tool, enabled }),
+    }),
+
+  sessionUserQuestions: (sessionId: string) =>
+    json<{ questions: UserQuestion[] }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/user-questions`
+    ),
+  answerUserQuestion: (
+    sessionId: string,
+    qid: string,
+    payload: { answer?: string; selected?: string[]; cancelled?: boolean }
+  ) =>
+    json<{ ok: boolean }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/user-questions/${encodeURIComponent(qid)}/answer`,
+      { method: "POST", body: JSON.stringify(payload) }
     ),
 
   abort: (id: string) => json<{ ok: true }>(`/api/sessions/${id}/abort`, { method: "POST" }),
