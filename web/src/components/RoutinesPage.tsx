@@ -10,7 +10,7 @@ import {
   LuRefreshCw,
   LuTrash2,
 } from "react-icons/lu";
-import { api, type ReportTarget, type ReportTo, type Routine } from "../api";
+import { api, type Agent, type ReportTarget, type ReportTo, type Routine } from "../api";
 import { ConfirmDialog } from "./Modal";
 
 const inputCls =
@@ -155,6 +155,8 @@ const labelFor = (targets: ReportTarget[], to: ReportTo) =>
 
 export function RoutinesPage({ onOpenSession }: { onOpenSession: (id: string) => void }) {
   const [routines, setRoutines] = useState<Routine[]>([]);
+  const [agents, setAgents] = useState<Agent[]>([]);
+  const [defaultTimeoutMin, setDefaultTimeoutMin] = useState<number>(60);
   const [openId, setOpenId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -163,12 +165,21 @@ export function RoutinesPage({ onOpenSession }: { onOpenSession: (id: string) =>
   const load = () =>
     api
       .routines()
-      .then((r) => setRoutines(r.routines))
+      .then((r) => {
+        setRoutines(r.routines);
+        if (typeof r.defaultTimeoutMinutes === "number") {
+          setDefaultTimeoutMin(r.defaultTimeoutMinutes);
+        }
+      })
       .catch((e) => setError((e as Error).message))
       .finally(() => setLoading(false));
 
   useEffect(() => {
     load();
+    api
+      .agents()
+      .then((r) => setAgents(r.agents))
+      .catch(() => {});
     const t = setInterval(load, 5000);
     return () => clearInterval(t);
   }, []);
@@ -181,6 +192,8 @@ export function RoutinesPage({ onOpenSession }: { onOpenSession: (id: string) =>
         <div className="mx-auto w-full max-w-3xl">
           <RoutineDetail
             routine={open}
+            agents={agents}
+            defaultTimeoutMin={defaultTimeoutMin}
             onBack={() => setOpenId(null)}
             onChanged={load}
             onError={setError}
@@ -238,6 +251,8 @@ export function RoutinesPage({ onOpenSession }: { onOpenSession: (id: string) =>
 
         {adding && (
           <NewRoutine
+            agents={agents}
+            defaultTimeoutMin={defaultTimeoutMin}
             onCancel={() => setAdding(false)}
             onError={setError}
             onCreated={async (created) => {
@@ -370,10 +385,14 @@ function SchedulePicker({
 }
 
 function NewRoutine({
+  agents,
+  defaultTimeoutMin,
   onCancel,
   onCreated,
   onError,
 }: {
+  agents: Agent[];
+  defaultTimeoutMin: number;
   onCancel: () => void;
   onCreated: (r: Routine) => Promise<void>;
   onError: (e: string) => void;
@@ -383,16 +402,31 @@ function NewRoutine({
   const [schedule, setSchedule] = useState("0 9 * * *");
   const [runAt, setRunAt] = useState(toLocalInput(null));
   const [instructions, setInstructions] = useState("");
+  const [agentId, setAgentId] = useState(agents[0]?.id ?? "home");
+  const [timeoutText, setTimeoutText] = useState("");
   const [busy, setBusy] = useState(false);
 
   const create = async () => {
     setBusy(true);
     try {
+      const timeoutMinutes = timeoutText.trim() ? Number(timeoutText.trim()) : null;
       await onCreated(
         await api.createRoutine(
           mode === "repeats"
-            ? { name, schedule, instructions }
-            : { name, runAt: new Date(runAt).toISOString(), instructions }
+            ? {
+                name,
+                schedule,
+                instructions,
+                ...(agents.length > 1 ? { agentId } : {}),
+                ...(timeoutMinutes !== null ? { timeoutMinutes } : {}),
+              }
+            : {
+                name,
+                runAt: new Date(runAt).toISOString(),
+                instructions,
+                ...(agents.length > 1 ? { agentId } : {}),
+                ...(timeoutMinutes !== null ? { timeoutMinutes } : {}),
+              }
         )
       );
     } catch (e) {
@@ -424,6 +458,39 @@ function NewRoutine({
         onRunAt={setRunAt}
       />
 
+      <div className="grid gap-3 sm:grid-cols-2">
+        {agents.length > 1 && (
+          <label className="block">
+            <span className="text-xs text-fg-muted">Agent</span>
+            <select
+              value={agentId}
+              onChange={(e) => setAgentId(e.target.value)}
+              className={`${inputCls} mt-1`}
+            >
+              {agents.map((a) => (
+                <option key={a.id} value={a.id} className="bg-surface text-fg">
+                  {a.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        <label className="block">
+          <span className="text-xs text-fg-muted">
+            Timeout (minutes) <span className="text-fg-faint">(default {defaultTimeoutMin})</span>
+          </span>
+          <input
+            type="number"
+            min={1}
+            max={1440}
+            value={timeoutText}
+            onChange={(e) => setTimeoutText(e.target.value)}
+            placeholder={String(defaultTimeoutMin)}
+            className={`${inputCls} mt-1`}
+          />
+        </label>
+      </div>
+
       <label className="block">
         <span className="text-xs text-fg-muted">Instructions</span>
         <textarea
@@ -450,12 +517,16 @@ function NewRoutine({
 
 function RoutineDetail({
   routine: r,
+  agents,
+  defaultTimeoutMin,
   onBack,
   onChanged,
   onError,
   onOpenSession,
 }: {
   routine: Routine;
+  agents: Agent[];
+  defaultTimeoutMin: number;
   onBack: () => void;
   onChanged: () => Promise<void>;
   onError: (e: string) => void;
@@ -469,6 +540,10 @@ function RoutineDetail({
   const [fresh, setFresh] = useState(r.freshSession);
   const [guard, setGuard] = useState(r.guard);
   const [browser, setBrowser] = useState(r.browser);
+  const [agentId, setAgentId] = useState(r.agentId || "home");
+  const [timeoutText, setTimeoutText] = useState(
+    r.timeoutMinutes != null ? String(r.timeoutMinutes) : "",
+  );
   // "" = inherit the portal default, "off" = stay quiet, else "channel\u0000target".
   const [report, setReport] = useState(reportValue(r));
   const [targets, setTargets] = useState<ReportTarget[]>([]);
@@ -486,6 +561,8 @@ function RoutineDetail({
     setFresh(r.freshSession);
     setGuard(r.guard);
     setBrowser(r.browser);
+    setAgentId(r.agentId || "home");
+    setTimeoutText(r.timeoutMinutes != null ? String(r.timeoutMinutes) : "");
     setReport(reportValue(r));
   }, [r.id, r.updatedAt]);
 
@@ -516,6 +593,8 @@ function RoutineDetail({
     fresh !== r.freshSession ||
     guard !== r.guard ||
     browser !== r.browser ||
+    agentId !== (r.agentId || "home") ||
+    timeoutText !== (r.timeoutMinutes != null ? String(r.timeoutMinutes) : "") ||
     report !== reportValue(r);
 
   const act = async (which: "save" | "run", fn: () => Promise<unknown>) => {
@@ -676,6 +755,40 @@ function RoutineDetail({
           </span>
         </button>
 
+        <div className="grid gap-3 pt-1 sm:grid-cols-2">
+          {agents.length > 1 && (
+            <label className="block">
+              <span className="mb-1 block text-xs text-fg-subtle">Agent</span>
+              <select
+                value={agentId}
+                onChange={(e) => setAgentId(e.target.value)}
+                className="w-full rounded-lg border border-line bg-raised/60 px-3 py-2 text-sm outline-none transition focus:border-accent/60"
+              >
+                {agents.map((a) => (
+                  <option key={a.id} value={a.id} className="bg-surface text-fg">
+                    {a.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <label className="block">
+            <span className="mb-1 block text-xs text-fg-subtle">
+              Run timeout (minutes){" "}
+              <span className="text-fg-faint">(default {defaultTimeoutMin})</span>
+            </span>
+            <input
+              type="number"
+              min={1}
+              max={1440}
+              value={timeoutText}
+              onChange={(e) => setTimeoutText(e.target.value)}
+              placeholder={String(defaultTimeoutMin)}
+              className="w-full rounded-lg border border-line bg-raised/60 px-3 py-2 text-sm outline-none transition placeholder:text-fg-faint focus:border-accent/60"
+            />
+          </label>
+        </div>
+
         <label className="block pt-1">
           <span className="mb-1 block text-xs text-fg-subtle">Report to</span>
           <select
@@ -766,6 +879,8 @@ function RoutineDetail({
                 freshSession: fresh,
                 guard,
                 browser,
+                agentId,
+                timeoutMinutes: timeoutText.trim() ? Number(timeoutText.trim()) : null,
                 ...reportPatch(report),
               });
               setSaved(true);

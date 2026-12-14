@@ -16,7 +16,9 @@ export interface Session {
   model: string | null;
   thinking_level: string | null;
   /** How the session came to exist. */
-  kind?: "task" | "agent" | "routine";
+  kind?: "task" | "agent" | "routine" | "heartbeat";
+  /** Which agent owns this session's identity and memory. */
+  agent_id?: string | null;
 }
 
 /** A set of instructions the agent pulls in when the description matches. */
@@ -80,6 +82,10 @@ export interface Routine {
   guard: boolean;
   /** True lets this routine's runs drive the agent's browser. */
   browser: boolean;
+  /** Which agent runs this routine. */
+  agentId?: string;
+  /** Optional per-routine run timeout in minutes (null inherits ROUTINE_RUN_TIMEOUT_MIN). */
+  timeoutMinutes?: number | null;
   /** null inherits the portal default; "" means this one never reports. */
   reportChannel: string | null;
   reportTarget: string | null;
@@ -99,6 +105,41 @@ export interface AgentSetup {
   home: string;
   initialised: boolean;
   files: { name: string; exists: boolean; content: string }[];
+}
+
+export interface AgentHeartbeat {
+  minutes: number | null;
+  quietStart: string;
+  quietEnd: string;
+  lastAt: string | null;
+  status: string;
+  running: boolean;
+  hasWatch: boolean;
+}
+
+export interface Agent {
+  id: string;
+  name: string;
+  home: string;
+  first: boolean;
+  initialised: boolean;
+  chats: number;
+  channels: { slug: string; name: string }[];
+  routines: { slug: string; name: string }[];
+  voice: string;
+  unreadNotes: number;
+  heartbeat: AgentHeartbeat;
+  createdAt?: string;
+}
+
+export interface ActivityNote {
+  id: string;
+  agent_id: string;
+  session_id: string | null;
+  title: string;
+  detail: string;
+  at: string;
+  read_at: string | null;
 }
 
 /** A conversation that reached the agent through a channel. */
@@ -182,18 +223,27 @@ export const api = {
   createWorkspace: (name: string) =>
     json<Workspace>("/api/workspaces", { method: "POST", body: JSON.stringify({ name }) }),
   sessions: () => json<{ sessions: Session[]; executor: string }>("/api/sessions"),
-  /** Without a workspace the chat starts in Home. */
-  createSession: (workspace?: string, title?: string) =>
+  /** Without a workspace the chat starts in the agent's Home (or default Home). */
+  createSession: (workspace?: string, title?: string, agentId?: string) =>
     json<Session>("/api/sessions", {
       method: "POST",
-      body: JSON.stringify({ workspace, title }),
+      body: JSON.stringify({ workspace, title, ...(agentId ? { agentId } : {}) }),
     }),
-  projects: () => json<{ root: string; home: string; projects: Project[] }>("/api/projects"),
-  /** Lightweight Home + project paths without session counts for folder-tree polling. */
+  projects: () =>
+    json<{
+      root: string;
+      home: string;
+      agents?: { id: string; name: string; home: string; first: boolean }[];
+      projects: Project[];
+    }>("/api/projects"),
+  /** Lightweight Home + agent + project paths without session counts for folder-tree polling. */
   places: () =>
-    json<{ root: string; home: string; projects: { name: string; path: string }[] }>(
-      "/api/projects?bare=1",
-    ),
+    json<{
+      root: string;
+      home: string;
+      agents?: { id: string; name: string; home: string; first: boolean }[];
+      projects: { name: string; path: string }[];
+    }>("/api/projects?bare=1"),
   createProject: (name: string, instructions?: string) =>
     json<Project>("/api/projects", {
       method: "POST",
@@ -353,7 +403,7 @@ export const api = {
   forgetPerson: (key: string) =>
     json<{ ok: true }>(`/api/people/${encodeURIComponent(key)}`, { method: "DELETE" }),
 
-  routines: () => json<{ routines: Routine[] }>("/api/routines"),
+  routines: () => json<{ routines: Routine[]; defaultTimeoutMinutes?: number }>("/api/routines"),
   reportTargets: () =>
     json<{ targets: ReportTarget[]; default: ReportTo | null }>("/api/routines/report-targets"),
   setReportDefault: (to: ReportTo | null) =>
@@ -366,6 +416,8 @@ export const api = {
     schedule?: string;
     runAt?: string;
     instructions?: string;
+    agentId?: string;
+    timeoutMinutes?: number | null;
     reportChannel?: string | null;
     reportTarget?: string | null;
   }) =>
@@ -382,6 +434,8 @@ export const api = {
       freshSession?: boolean;
       guard?: boolean;
       browser?: boolean;
+      agentId?: string;
+      timeoutMinutes?: number | null;
       reportChannel?: string | null;
       reportTarget?: string | null;
     }
@@ -396,19 +450,92 @@ export const api = {
   routineSessions: (id: string) =>
     json<{ sessions: Session[] }>(`/api/routines/${id}/sessions`),
 
-  agentSetup: () => json<AgentSetup>("/api/agent/setup"),
-  runAgentWizard: (input: {
-    agentName: string;
-    vibe?: string;
-    userName: string;
-    userAbout?: string;
-    userPrefers?: string;
-  }) => json<AgentSetup>("/api/agent/setup", { method: "POST", body: JSON.stringify(input) }),
-  saveAgentFile: (name: string, content: string) =>
-    json<AgentSetup>(`/api/agent/files/${encodeURIComponent(name)}`, {
-      method: "PUT",
-      body: JSON.stringify({ content }),
+  agents: () => json<{ agents: Agent[] }>("/api/agents"),
+  createAgent: (
+    name: string,
+    setup?: {
+      agentName?: string;
+      vibe?: string;
+      userName: string;
+      userAbout?: string;
+      userPrefers?: string;
+    }
+  ) => json<Agent>("/api/agents", { method: "POST", body: JSON.stringify({ name, setup }) }),
+  renameAgent: (id: string, name: string) =>
+    json<Agent>(`/api/agents/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ name }),
     }),
+  deleteAgent: (id: string, deleteFolder = false) =>
+    json<{ ok: true; sessionsDeleted: number }>(
+      `/api/agents/${encodeURIComponent(id)}${deleteFolder ? "?deleteFolder=1" : ""}`,
+      { method: "DELETE" }
+    ),
+  setAgentVoice: (id: string, voice: string) =>
+    json<Agent>(`/api/agents/${encodeURIComponent(id)}/voice`, {
+      method: "PUT",
+      body: JSON.stringify({ voice }),
+    }),
+  setAgentHeartbeat: (
+    id: string,
+    input: { minutes: number | null; quietStart: string; quietEnd: string }
+  ) =>
+    json<Agent>(`/api/agents/${encodeURIComponent(id)}/heartbeat`, {
+      method: "PUT",
+      body: JSON.stringify(input),
+    }),
+  runAgentHeartbeat: (id: string) =>
+    json<{ ok: true; agent: Agent }>(`/api/agents/${encodeURIComponent(id)}/heartbeat/run`, {
+      method: "POST",
+    }),
+  agentActivity: (id: string) =>
+    json<{ notes: ActivityNote[]; unread: number }>(
+      `/api/agents/${encodeURIComponent(id)}/activity`
+    ),
+  markActivityRead: (id: string) =>
+    json<{ ok: true; unread: number }>(
+      `/api/agents/${encodeURIComponent(id)}/activity/read`,
+      { method: "POST" }
+    ),
+  markActivityNoteRead: (id: string, noteId: string) =>
+    json<{ ok: true; unread: number }>(
+      `/api/agents/${encodeURIComponent(id)}/activity/${encodeURIComponent(noteId)}/read`,
+      { method: "POST" }
+    ),
+  deleteActivityNote: (id: string, noteId: string) =>
+    json<{ ok: true; unread: number }>(
+      `/api/agents/${encodeURIComponent(id)}/activity/${encodeURIComponent(noteId)}`,
+      { method: "DELETE" }
+    ),
+
+  agentSetup: (agentId?: string) =>
+    json<AgentSetup>(
+      agentId ? `/api/agents/${encodeURIComponent(agentId)}/setup` : "/api/agent/setup"
+    ),
+  runAgentWizard: (
+    input: {
+      agentName: string;
+      vibe?: string;
+      userName: string;
+      userAbout?: string;
+      userPrefers?: string;
+    },
+    agentId?: string
+  ) =>
+    json<AgentSetup>(
+      agentId ? `/api/agents/${encodeURIComponent(agentId)}/setup` : "/api/agent/setup",
+      { method: "POST", body: JSON.stringify(input) }
+    ),
+  saveAgentFile: (name: string, content: string, agentId?: string) =>
+    json<AgentSetup>(
+      agentId
+        ? `/api/agents/${encodeURIComponent(agentId)}/files/${encodeURIComponent(name)}`
+        : `/api/agent/files/${encodeURIComponent(name)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify({ content }),
+      }
+    ),
 
   /** Any session by id, including agent and routine ones the task list omits. */
   olderEvents: (id: string, before: number, limit = 1200) =>
@@ -416,11 +543,16 @@ export const api = {
       `/api/sessions/${id}/events/before?before=${before}&limit=${limit}`
     ),
   session: (id: string) => json<Session>(`/api/sessions/${id}`),
-  startAgentChat: (title?: string) =>
-    json<Session>("/api/agent/sessions", { method: "POST", body: JSON.stringify({ title }) }),
+  startAgentChat: (title?: string, agentId?: string) =>
+    json<Session>(
+      agentId ? `/api/agents/${encodeURIComponent(agentId)}/sessions` : "/api/agent/sessions",
+      { method: "POST", body: JSON.stringify({ title }) }
+    ),
 
-  agentSessions: () =>
-    json<{ sessions: AgentSession[]; agentHome: string }>("/api/agent/sessions"),
+  agentSessions: (agentId?: string) =>
+    json<{ sessions: AgentSession[]; agentHome: string; agent?: Agent }>(
+      agentId ? `/api/agents/${encodeURIComponent(agentId)}/sessions` : "/api/agent/sessions"
+    ),
 
   pinSession: (id: string, pinned: boolean) =>
     json<Session>(`/api/sessions/${id}`, {
@@ -494,10 +626,10 @@ export const api = {
     json<{ ok: true }>(`/api/channel-packages/${encodeURIComponent(name)}`, {
       method: "DELETE",
     }),
-  createChannel: (kind: string, name: string, config: Record<string, string>) =>
+  createChannel: (kind: string, name: string, config: Record<string, string>, agentId?: string) =>
     json<Channel>("/api/channels", {
       method: "POST",
-      body: JSON.stringify({ kind, name, config }),
+      body: JSON.stringify({ kind, name, config, ...(agentId ? { agentId } : {}) }),
     }),
   updateChannel: (
     id: string,
@@ -509,6 +641,7 @@ export const api = {
       slug?: string;
       relayProgress?: boolean;
       relayTools?: boolean;
+      agentId?: string;
     }
   ) =>
     json<Channel>(`/api/channels/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
@@ -641,6 +774,8 @@ export interface Channel {
   relayProgress: boolean;
   /** Relay the name of each tool as it runs. */
   relayTools: boolean;
+  /** Which agent handles messages arriving on this channel. */
+  agentId?: string;
   /** Conversations keyed to this channel's slug. */
   sessionCount: number;
   /** What the supervisor is doing with it right now. */

@@ -26,45 +26,59 @@ export type Folder<S> = {
 export const HOME = "home";
 export const ELSEWHERE = "elsewhere";
 export const projectKey = (name: string) => `project:${name}`;
+export const agentKey = (id: string) => (id === "home" ? HOME : `agent:${id}`);
 
-/** What the chats are gathered into: where Home is, and the projects. */
-export type Places = { home: string; projects: readonly { name: string; path: string }[] };
+export type PlaceAgent = { id: string; name: string; home: string; first: boolean };
+
+/** What the chats are gathered into: where Home is, any extra agents, and the projects. */
+export type Places = {
+  home: string;
+  agents?: readonly PlaceAgent[];
+  projects: readonly { name: string; path: string }[];
+};
 
 /** `where` is the folder `dir` or inside it, by the text of the path. */
 export const within = (dir: string, where: string) =>
   where === dir || where.startsWith(dir.endsWith("/") ? dir : dir + "/");
 
-/**
- * The projects that are folders of their own: not one that is Home itself,
- * which a Home made inside the workspace root would be listed as.
- */
-const projectsOf = (places: Places) => places.projects.filter((p) => p.path !== places.home);
+const agentHomes = (places: Places): readonly PlaceAgent[] => {
+  if (places.agents && places.agents.length > 0) return places.agents;
+  return [{ id: "home", name: "Home", home: places.home, first: true }];
+};
 
-/** The keys of every folder there can be with these places: Home, the projects, and Elsewhere. */
+/**
+ * The projects that are folders of their own: not one that is an agent's Home itself.
+ */
+const projectsOf = (places: Places) => {
+  const homes = new Set(agentHomes(places).map((a) => a.home));
+  return places.projects.filter((p) => !homes.has(p.path));
+};
+
+/** The keys of every folder there can be with these places: Homes, projects, and Elsewhere. */
 export const folderKeys = (places: Places) => [
-  HOME,
+  ...agentHomes(places).map((a) => agentKey(a.id)),
   ...projectsOf(places).map((p) => projectKey(p.name)),
   ELSEWHERE,
 ];
 
 /**
  * The chats in their folders, each in the deepest that holds it — Home
- * among them, which can be inside the workspace root or hold it. Elsewhere
- * is left out while it has none, unless `elsewhere` asks for it anyway.
+ * (and any extra agents' homes) among them. Elsewhere is left out while it has
+ * none, unless `elsewhere` asks for it anyway.
  */
 export function groupByFolder<S extends { workspace: string; updated_at: string }>(
   sessions: readonly S[],
   places: Places,
   { elsewhere: always = false }: { elsewhere?: boolean } = {},
 ): Folder<S>[] {
-  const home: Folder<S> = {
-    key: HOME,
+  const homes = agentHomes(places).map<Folder<S>>((a) => ({
+    key: agentKey(a.id),
     kind: "home",
-    name: "Home",
-    path: places.home,
+    name: a.first && a.name === "Home" ? "Home" : a.name,
+    path: a.home,
     sessions: [],
     lastActive: "",
-  };
+  }));
   const elsewhere: Folder<S> = {
     key: ELSEWHERE,
     kind: "elsewhere",
@@ -82,7 +96,7 @@ export function groupByFolder<S extends { workspace: string; updated_at: string 
     lastActive: "",
   }));
   // Deepest first. A server that did not say where Home is: nothing is taken for it.
-  const deepest = [...(places.home ? [home] : []), ...projects].sort(
+  const deepest = [...homes.filter((h) => Boolean(h.path)), ...projects].sort(
     (a, b) => b.path!.length - a.path!.length,
   );
   for (const s of sessions) {
@@ -90,7 +104,7 @@ export function groupByFolder<S extends { workspace: string; updated_at: string 
     folder.sessions.push(s);
     if (s.updated_at > folder.lastActive) folder.lastActive = s.updated_at;
   }
-  return [home, ...projects, ...(always || elsewhere.sessions.length ? [elsewhere] : [])];
+  return [...homes, ...projects, ...(always || elsewhere.sessions.length ? [elsewhere] : [])];
 }
 
 /** How the folders are ordered: by their latest chat, by name, or as they were put. */

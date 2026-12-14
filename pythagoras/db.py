@@ -40,7 +40,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   kind TEXT NOT NULL DEFAULT 'task',
   channel_slug TEXT,
   channel_key TEXT,
-  routine_slug TEXT
+  routine_slug TEXT,
+  agent_id TEXT
 );
 -- The index on (channel_id, channel_key) is created in migrate(), not here.
 -- CREATE TABLE IF NOT EXISTS is a no-op against an existing table, so on an
@@ -194,6 +195,30 @@ CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS agents (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  home TEXT NOT NULL,
+  voice TEXT,
+  heartbeat_minutes INTEGER,
+  quiet_start TEXT,
+  quiet_end TEXT,
+  last_heartbeat TEXT,
+  heartbeat_status TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS activity (
+  id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL,
+  session_id TEXT,
+  title TEXT NOT NULL,
+  detail TEXT NOT NULL DEFAULT '',
+  at TEXT NOT NULL DEFAULT (datetime('now')),
+  read_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_activity_agent ON activity(agent_id, at DESC);
 """
 
 
@@ -274,6 +299,8 @@ def _migrate(d: sqlite3.Connection) -> None:
         d.execute("ALTER TABLE sessions ADD COLUMN channel_key TEXT")
     if "routine_slug" not in names:
         d.execute("ALTER TABLE sessions ADD COLUMN routine_slug TEXT")
+    if "agent_id" not in names:
+        d.execute("ALTER TABLE sessions ADD COLUMN agent_id TEXT")
     # The key already carries its channel's slug, so it is unique on its own.
     d.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_channel_key "
@@ -291,6 +318,8 @@ def _migrate(d: sqlite3.Connection) -> None:
         d.execute("ALTER TABLE channels ADD COLUMN relay_progress INTEGER NOT NULL DEFAULT 1")
     if channel_cols and "relay_tools" not in channel_cols:
         d.execute("ALTER TABLE channels ADD COLUMN relay_tools INTEGER NOT NULL DEFAULT 1")
+    if channel_cols and "agent_id" not in channel_cols:
+        d.execute("ALTER TABLE channels ADD COLUMN agent_id TEXT NOT NULL DEFAULT ''")
     d.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_channels_slug ON channels(slug)")
 
     routine_cols = _table_columns(d, "routines")
@@ -303,10 +332,21 @@ def _migrate(d: sqlite3.Connection) -> None:
         d.execute("ALTER TABLE routines ADD COLUMN guard INTEGER NOT NULL DEFAULT 1")
     if routine_cols and "browser" not in routine_cols:
         d.execute("ALTER TABLE routines ADD COLUMN browser INTEGER NOT NULL DEFAULT 0")
+    if routine_cols and "agent_id" not in routine_cols:
+        d.execute("ALTER TABLE routines ADD COLUMN agent_id TEXT NOT NULL DEFAULT ''")
+    if routine_cols and "timeout_minutes" not in routine_cols:
+        d.execute("ALTER TABLE routines ADD COLUMN timeout_minutes INTEGER")
     d.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_routines_slug ON routines(slug)")
     d.execute("CREATE INDEX IF NOT EXISTS idx_notes_pending ON notes(session_id, consumed_at)")
     d.execute("CREATE INDEX IF NOT EXISTS idx_grants_open ON grants(session_id, tool, used_at)")
     d.execute("CREATE INDEX IF NOT EXISTS idx_audit_at ON audit(at DESC)")
+
+    # Seed the default 'home' agent if not yet present.
+    default_home = os.path.abspath(os.environ.get("AGENT_HOME", "./data/agent-home"))
+    d.execute(
+        "INSERT OR IGNORE INTO agents (id, name, home) VALUES ('home', 'Home', ?)",
+        (default_home,),
+    )
 
     rule_cols = _table_columns(d, "tool_rules")
     if rule_cols and "person_key" not in rule_cols:
@@ -323,17 +363,24 @@ def _migrate(d: sqlite3.Connection) -> None:
 def create_session(row: dict) -> None:
     with _db_lock:
         get_db().execute(
-            "INSERT INTO sessions (id, title, workspace, executor, kind, channel_slug, channel_key, routine_slug, auto_title)"
-            " VALUES (:id, :title, :workspace, :executor, :kind, :channel_slug, :channel_key, :routine_slug, :auto_title)",
+            "INSERT INTO sessions (id, title, workspace, executor, kind, channel_slug, channel_key, routine_slug, auto_title, agent_id)"
+            " VALUES (:id, :title, :workspace, :executor, :kind, :channel_slug, :channel_key, :routine_slug, :auto_title, :agent_id)",
             {
                 "kind": "task",
                 "auto_title": 0,
                 "channel_slug": None,
                 "channel_key": None,
                 "routine_slug": None,
+                "agent_id": None,
                 **row,
             },
         )
+
+
+def list_all_sessions() -> list[dict]:
+    """Every session across all kinds, newest first."""
+    with _db_lock:
+        return _rows(get_db().execute("SELECT * FROM sessions ORDER BY updated_at DESC"))
 
 
 def list_sessions() -> list[dict]:
@@ -391,7 +438,7 @@ def get_session(session_id: str) -> Optional[dict]:
 
 _UPDATABLE = (
     "title", "status", "last_error", "provider", "model",
-    "thinking_level", "pinned", "auto_title", "pi_session_file",
+    "thinking_level", "pinned", "auto_title", "pi_session_file", "agent_id",
 )
 
 

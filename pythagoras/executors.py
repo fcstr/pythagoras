@@ -91,14 +91,41 @@ def has_real_openrouter_key(env: Optional[dict] = None) -> bool:
     return True
 
 
-def _pi_args(opts: dict, session_dir: str) -> list[str]:
+_PI_EXTENSIONS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pi_extensions")
+_PRIMARY_CONTEXT_FILES = ("SOUL.md", "PrimaryUser.md", "MEMORY.md")
+_SHARED_CONTEXT_FILES = ("SOUL.md", "TEAM.md")
+
+
+def agent_context_files(agent_home_dir: Optional[str], role: Optional[str] = None) -> list[str]:
+    """Return existing agent context files to append to pi's system prompt."""
+    if not agent_home_dir or not os.path.isdir(agent_home_dir):
+        return []
+    names = _PRIMARY_CONTEXT_FILES if (not role or role == "primary") else _SHARED_CONTEXT_FILES
+    out: list[str] = []
+    for name in names:
+        candidate = os.path.join(agent_home_dir, name)
+        if os.path.isfile(candidate):
+            out.append(candidate)
+    return out
+
+
+def _pi_args(opts: dict, session_dir: str, *, host: bool = True) -> list[str]:
     # Deliberately omit --provider/--model here: pi treats an unknown CLI
     # provider (e.g. an offline local llama-server from settings.json) as a
     # fatal startup error (exit 1). Starting without those flags lets pi boot
     # cleanly onto an available fallback model, and apply_initial_model() then
     # requests the preferred provider/model via RPC set_model (which fails
     # softly without killing the process if that model is unavailable).
-    return ["--mode", "rpc", "--session-dir", session_dir]
+    args = ["--mode", "rpc", "--session-dir", session_dir]
+    if host:
+        for ctx_file in agent_context_files(opts.get("agentHome"), opts.get("role")):
+            args.extend(["--append-system-prompt", ctx_file])
+        if opts.get("sessionKind") == "heartbeat":
+            args.extend(["--tools", "read,grep,find,ls"])
+            ext = os.path.join(_PI_EXTENSIONS_DIR, "heartbeat-note.mjs")
+            if os.path.isfile(ext):
+                args.extend(["-e", ext])
+    return args
 
 
 def apply_initial_model(client, opts: dict, *, label: str = "") -> None:
@@ -145,7 +172,7 @@ def apply_initial_model(client, opts: dict, *, label: str = "") -> None:
             pass
 
 
-def _pi_env() -> dict:
+def _pi_env(opts: Optional[dict] = None) -> dict:
     env = dict(os.environ)
     gemini_key = resolve_gemini_key(env)
     if gemini_key:
@@ -157,6 +184,15 @@ def _pi_env() -> dict:
     # pi writes nothing interactive; make sure it never tries.
     env["CI"] = "1"
     env["TERM"] = "dumb"
+    if opts:
+        if opts.get("internalUrl"):
+            env["PYTHAGORAS_INTERNAL_URL"] = str(opts["internalUrl"])
+        if opts.get("internalToken"):
+            env["PYTHAGORAS_INTERNAL_TOKEN"] = str(opts["internalToken"])
+        if opts.get("agentId"):
+            env["PYTHAGORAS_AGENT_ID"] = str(opts["agentId"])
+        if opts.get("sessionId"):
+            env["PYTHAGORAS_SESSION_ID"] = str(opts["sessionId"])
     return env
 
 
@@ -170,9 +206,9 @@ class HostExecutor:
         session_dir = os.path.join(self._session_root, opts["sessionId"])
         os.makedirs(session_dir, exist_ok=True)
         child = subprocess.Popen(
-            [resolve_pi_bin(), *_pi_args(opts, session_dir)],
+            [resolve_pi_bin(), *_pi_args(opts, session_dir, host=True)],
             cwd=opts["workspacePath"],
-            env=_pi_env(),
+            env=_pi_env(opts),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -229,7 +265,7 @@ class ContainerExecutor:
             "--pids-limit", str(self._limits["pidsLimit"]),
             *passthrough,
             self._image,
-            "pi", *_pi_args(opts, "/sessions"),
+            "pi", *_pi_args(opts, "/sessions", host=False),
         ]
         child = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE, bufsize=0)

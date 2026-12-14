@@ -49,6 +49,7 @@ const PER_FOLDER_LIMIT = 6;
 export function Sidebar({
   sessions,
   places,
+  unreadNotes = 0,
   executor,
   activeId,
   view,
@@ -64,6 +65,7 @@ export function Sidebar({
 }: {
   sessions: Session[];
   places: Places | null | undefined;
+  unreadNotes?: number;
   executor: string;
   activeId: string | null;
   /** Which top-level destination is showing, so the nav can mark it. */
@@ -71,8 +73,8 @@ export function Sidebar({
   /** Whether the optional browser service is there at all. */
   hasBrowser: boolean;
   onSelect: (id: string) => void;
-  /** Starts a chat in `workspace` (or Home when omitted) and opens it. */
-  onNewChat: (workspace?: string) => Promise<void>;
+  /** Starts a chat in `workspace` (or the chosen agent's Home when omitted) and opens it. */
+  onNewChat: (workspace?: string, agentId?: string) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
   onRename: (id: string, title: string) => Promise<void>;
   onPin: (id: string, pinned: boolean) => Promise<void>;
@@ -93,13 +95,20 @@ export function Sidebar({
   };
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
+  const agents = places?.agents ?? [];
+  const [newAgentId, setNewAgentId] = useState<string>(
+    () => localStorage.getItem("defaultNewChatAgent") || "home",
+  );
+  const activeAgentId = agents.some((a) => a.id === newAgentId)
+    ? newAgentId
+    : (agents[0]?.id ?? "home");
 
-  const startChat = async (workspace?: string) => {
+  const startChat = async (workspace?: string, agentId?: string) => {
     if (starting) return;
     setStarting(true);
     setStartError(null);
     try {
-      await onNewChat(workspace);
+      await onNewChat(workspace, agentId);
     } catch (e) {
       setStartError((e as Error).message);
     } finally {
@@ -184,12 +193,34 @@ export function Sidebar({
 
         {/* Destinations, above the session lists. */}
         <nav className="px-2 pb-2">
-          <NavItem
-            icon={<LuPlus />}
-            label="New"
-            onClick={() => void startChat()}
-            active={starting}
-          />
+          <div className="flex items-center gap-1">
+            <div className="min-w-0 flex-1">
+              <NavItem
+                icon={<LuPlus />}
+                label="New"
+                onClick={() => void startChat(undefined, agents.length > 1 ? activeAgentId : undefined)}
+                active={starting}
+              />
+            </div>
+            {agents.length > 1 && (
+              <select
+                aria-label="Agent for new chats"
+                title="Agent for new chats"
+                value={activeAgentId}
+                onChange={(e) => {
+                  setNewAgentId(e.target.value);
+                  localStorage.setItem("defaultNewChatAgent", e.target.value);
+                }}
+                className="max-w-[6.5rem] truncate rounded-lg border border-line bg-raised/60 px-1.5 py-1 text-[11px] text-fg-muted outline-none focus:border-accent/60"
+              >
+                {agents.map((a) => (
+                  <option key={a.id} value={a.id} className="bg-surface text-fg">
+                    {a.name}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
           <NavItem
             icon={<LuMessagesSquare />}
             label="Sessions"
@@ -204,7 +235,8 @@ export function Sidebar({
           />
           <NavItem
             icon={<LuBot />}
-            label="Agent"
+            label={agents.length > 1 ? "Agents" : "Agent"}
+            badge={unreadNotes > 0 ? unreadNotes : undefined}
             onClick={() => onNavigate("agent")}
             active={view === "agent"}
           />
@@ -257,7 +289,13 @@ export function Sidebar({
                 onToggle={openFolders.toggle}
                 onMove={(shown, key, to) => move(shown, key, to, existingKeys)}
                 onNewChat={(f) => {
-                  if (f.path !== null) void startChat(f.path);
+                  if (f.path !== null) {
+                    const matchedAgent = agents.find((a) => a.home === f.path);
+                    void startChat(
+                      f.path,
+                      matchedAgent?.id ?? (agents.length > 1 ? activeAgentId : undefined),
+                    );
+                  }
                 }}
               >
                 {(f) => {
@@ -345,11 +383,13 @@ const GroupLabel = ({ children }: { children: ReactNode }) => (
 function NavItem({
   icon,
   label,
+  badge,
   active,
   onClick,
 }: {
   icon: ReactNode;
   label: string;
+  badge?: number;
   active: boolean;
   onClick: () => void;
 }) {
@@ -371,7 +411,12 @@ function NavItem({
       >
         {icon}
       </span>
-      {label}
+      <span className="truncate">{label}</span>
+      {badge !== undefined && badge > 0 && (
+        <span className="ml-auto rounded-full bg-accent px-1.5 text-[10px] font-semibold text-canvas">
+          {badge}
+        </span>
+      )}
     </button>
   );
 }

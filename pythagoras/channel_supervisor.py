@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
 from .agent import resolve_channel_session, scope_key
+from .agents import DEFAULT_AGENT, channel_agent_home
 from .channel_loader import load_channels
 from .db import (
     _row,
@@ -707,11 +708,14 @@ class ChannelSupervisor:
         if not key:
             raise ValueError("ask() needs meta.session — the key identifying which conversation this message belongs to")
 
+        channel_agent_id = row.get("agent_id") or DEFAULT_AGENT
         session, _ = resolve_channel_session(
             channel_slug=row["slug"],
             key=key,
             title=meta.get("title") if isinstance(meta.get("title"), str) else None,
             executor=EXECUTOR_KIND,
+            home=channel_agent_home(channel_agent_id),
+            agent_id=channel_agent_id,
         )
 
         if person and has_primary():

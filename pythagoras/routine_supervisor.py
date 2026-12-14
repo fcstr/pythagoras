@@ -8,11 +8,12 @@ long as it takes and its outcome is recorded rather than replied to.
 
 from __future__ import annotations
 
+import os
 import threading
 from datetime import datetime, timezone
 from typing import Optional
 
-from .agent import agent_home
+from .agents import DEFAULT_AGENT, default_agent, get_agent
 from .db import _row, _rows, create_session, find_routine_session, get_db, utcnow_iso
 from .executors import EXECUTOR_KIND
 from .live_events import nanoid
@@ -20,8 +21,31 @@ from .pi_report import report_framing, report_to_for
 from .routine_cron import is_due, next_run, parse_cron
 from .session_manager import sessions
 
-# How long a single run may take before it is abandoned.
-RUN_TIMEOUT_MS = 60 * 60_000
+MIN_TIMEOUT_MINUTES = 1
+MAX_TIMEOUT_MINUTES = 24 * 60
+DEFAULT_TIMEOUT_MINUTES = 60
+
+
+def default_timeout_minutes() -> int:
+    raw = (os.environ.get("ROUTINE_RUN_TIMEOUT_MIN") or "").strip()
+    if not raw:
+        return DEFAULT_TIMEOUT_MINUTES
+    try:
+        parsed = int(raw)
+    except ValueError:
+        return DEFAULT_TIMEOUT_MINUTES
+    return max(MIN_TIMEOUT_MINUTES, min(MAX_TIMEOUT_MINUTES, parsed))
+
+
+def timeout_ms_for(row: dict) -> int:
+    minutes = row.get("timeout_minutes")
+    if isinstance(minutes, int) and MIN_TIMEOUT_MINUTES <= minutes <= MAX_TIMEOUT_MINUTES:
+        return minutes * 60_000
+    return default_timeout_minutes() * 60_000
+
+
+# Backwards-compatible default constant.
+RUN_TIMEOUT_MS = DEFAULT_TIMEOUT_MINUTES * 60_000
 
 # Enough of the outcome to see what happened without storing a transcript.
 MAX_OUTPUT = 4000
@@ -139,7 +163,7 @@ class RoutineSupervisor:
         try:
             session = self._session_for(row)
             output = sessions.ask(
-                session["id"], _prompt(row, trigger), timeout_ms=RUN_TIMEOUT_MS
+                session["id"], _prompt(row, trigger), timeout_ms=timeout_ms_for(row)
             )
             self._finish(row["id"], "ok", output, _elapsed_ms(started))
         except Exception as error:
@@ -173,9 +197,11 @@ class RoutineSupervisor:
         — "nothing new since yesterday" needs yesterday. `fresh_session` gives
         each run a clean one instead, for work where history is only noise.
         """
+        agent_id = row.get("agent_id") or DEFAULT_AGENT
+        agent = get_agent(agent_id) or default_agent()
         if not row["fresh_session"]:
             existing = find_routine_session(row["slug"])
-            if existing:
+            if existing and (existing.get("agent_id") or DEFAULT_AGENT) == agent["id"]:
                 return existing
 
         session_id = nanoid(12)
@@ -184,10 +210,11 @@ class RoutineSupervisor:
             {
                 "id": session_id,
                 "title": f'{row["name"]} — {stamp}' if row["fresh_session"] else row["name"],
-                "workspace": agent_home(),
+                "workspace": agent["home"],
                 "executor": EXECUTOR_KIND,
                 "kind": "routine",
                 "routine_slug": row["slug"],
+                "agent_id": agent["id"],
             }
         )
         return _row(get_db().execute("SELECT * FROM sessions WHERE id = ?", (session_id,)))

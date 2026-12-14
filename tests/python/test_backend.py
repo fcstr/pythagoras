@@ -10,18 +10,11 @@ import tempfile
 import threading
 import unittest
 
+from _test_env import ensure_test_env
+
 # Configure isolated temp directories BEFORE importing pythagoras modules
 # because db.py / auth.py / app.py read several env vars at import time.
-_TMP_ROOT = tempfile.mkdtemp(prefix="pythagoras-test-")
-os.environ["DATA_DIR"] = os.path.join(_TMP_ROOT, "data")
-os.environ["WORKSPACE_ROOT"] = os.path.join(_TMP_ROOT, "workspaces")
-os.environ["AGENT_HOME"] = os.path.join(_TMP_ROOT, "agent-home")
-os.environ["PI_CODING_AGENT_DIR"] = os.path.join(_TMP_ROOT, "pi-agent")
-os.environ["CHANNELS_DIR"] = os.path.join(_TMP_ROOT, "channels")
-os.environ["PORTAL_PASSWORD"] = "test-secret-pass"
-os.environ["PORTAL_SECRET"] = "test-signing-key-1234567890"
-os.environ["HOME"] = os.path.join(_TMP_ROOT, "home")
-os.makedirs(os.environ["HOME"], exist_ok=True)
+ensure_test_env()
 
 from pythagoras.app import build_app  # noqa: E402
 from pythagoras.channel_supervisor import channel_supervisor  # noqa: E402
@@ -42,7 +35,6 @@ class BackendApiTestCase(unittest.TestCase):
         channel_supervisor.shutdown()
         cls.server.shutdown()
         cls.server.server_close()
-        shutil.rmtree(_TMP_ROOT, ignore_errors=True)
 
     def _request(
         self,

@@ -226,6 +226,21 @@ class SessionManager:
         session = get_session(session_id)
         return bool(session and session.get("status") == "running")
 
+    def any_busy(self) -> bool:
+        """True while any session in the portal is running, compacting, or mid-ask."""
+        with self._lock:
+            if self._compacting:
+                return True
+            if any(lk.locked() for lk in self._asking.values()):
+                return True
+        from .db import _db_lock, get_db
+
+        with _db_lock:
+            row = get_db().execute(
+                "SELECT 1 FROM sessions WHERE status = 'running' LIMIT 1"
+            ).fetchone()
+        return row is not None
+
     def remove_files(self, session_id: str) -> bool:
         """Remove pi's on-disk conversation folder for a deleted session."""
         return remove_session_files(SESSION_ROOT, session_id)
@@ -309,6 +324,8 @@ class SessionManager:
 
         # The session's own choices win over the portal defaults. Without this a
         # restart relaunched pi on the default model, quietly undoing the pick.
+        from .agents import resolve_session_agent
+        from .api_agents import INTERNAL_TOKEN
         from .executors import has_real_gemini_key, has_real_openrouter_key
 
         settings = get_settings()
@@ -319,9 +336,17 @@ class SessionManager:
             model = settings.get("model") or "gemini-3.5-flash"
             update_session(session_id, {"provider": provider, "model": model})
 
+        owner_agent = resolve_session_agent(session)
+        portal_port = int(os.environ.get("PORT", "3000"))
+
         launch_opts = {
             "sessionId": session_id,
             "workspacePath": session["workspace"],
+            "agentId": owner_agent["id"],
+            "agentHome": owner_agent["home"],
+            "sessionKind": session.get("kind") or "task",
+            "internalUrl": f"http://127.0.0.1:{portal_port}",
+            "internalToken": INTERNAL_TOKEN,
             "provider": provider,
             "model": model,
             "thinkingLevel": session.get("thinking_level") or settings.get("thinkingLevel"),

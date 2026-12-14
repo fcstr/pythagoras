@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   ELSEWHERE,
   HOME,
+  agentKey,
   folderFrom,
   groupByFolder,
   moveFolder,
@@ -93,4 +94,29 @@ test("storage readers and project helpers handle edge cases", () => {
   assert.equal(slugify("  Cool  Project! "), "cool-project");
   assert.equal(bytesLabel(512), "512 B");
   assert.equal(bytesLabel(2048), "2.0 KB");
+});
+
+test("groupByFolder separates multiple agents into their own Home folders", () => {
+  const multiPlaces: Places = {
+    home: "/data/agent-home",
+    agents: [
+      { id: "home", name: "Home", home: "/data/agent-home", first: true },
+      { id: "architect", name: "Architect", home: "/data/agents/architect", first: false },
+    ],
+    projects: [{ name: "alpha", path: "/workspaces/alpha" }],
+  };
+  const sessions = [
+    { id: "1", workspace: "/data/agent-home", updated_at: "2026-12-10 10:00:00" },
+    { id: "2", workspace: "/data/agents/architect", updated_at: "2026-12-12 10:00:00" },
+    { id: "3", workspace: "/workspaces/alpha", updated_at: "2026-12-11 10:00:00" },
+  ];
+  const grouped = groupByFolder(sessions, multiPlaces);
+  assert.deepEqual(
+    grouped.map((f) => [f.key, f.name, f.sessions.map((s) => s.id)]),
+    [
+      [HOME, "Home", ["1"]],
+      [agentKey("architect"), "Architect", ["2"]],
+      [projectKey("alpha"), "alpha", ["3"]],
+    ],
+  );
 });
