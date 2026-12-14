@@ -36,6 +36,23 @@ test("updates panel checks tags, saves policy, recovers from error, and reloads 
     r.fulfill({ json: { root: "/workspaces", home: "/data/agent-home", agents: [], projects: [] } }),
   );
   await page.route("**/api/agents", (r) => r.fulfill({ json: { agents: [] } }));
+  await page.route("**/api/subagents/config", (r) =>
+    r.fulfill({
+      json: {
+        config: { enabled: true, mode: "background", maxParallel: 3, keepChats: true, model: "auto" },
+        pool: { running: 0, queued: 0, maxParallel: 3 },
+      },
+    }),
+  );
+  await page.route("**/api/sessions/*/subagents", (r) =>
+    r.fulfill({
+      json: {
+        subagents: [],
+        pool: { running: 0, queued: 0, maxParallel: 3 },
+        config: { enabled: true, mode: "background", maxParallel: 3, keepChats: true, model: "auto" },
+      },
+    }),
+  );
   await page.route("**/api/browser", (r) => r.fulfill({ json: { running: false, sessions: [], routines: [] } }));
   await page.route("**/api/extensions", (r) => r.fulfill({ json: { extensions: [], settingsPath: "/tmp/settings.json" } }));
 

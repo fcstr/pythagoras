@@ -40,6 +40,7 @@ from .heartbeat import heartbeat, set_heartbeat, watch_list
 from .httpd import App, Response, error_response
 from .live_events import nanoid
 from .session_manager import sessions
+from .subagents import subagents
 
 # Per-process secret allowing portal-launched pi extensions (e.g. heartbeat
 # `note_activity`) to call loopback `/api/internal/*` endpoints without cookies.
@@ -172,13 +173,14 @@ def agents_routes(app: App) -> None:
             if heartbeat.is_running(agent_id) or any(sessions.is_busy(c["id"]) for c in chats):
                 return error_response(409, "A chat for this agent is still working. Stop it first.")
             for chat in chats:
+                subagents.stop_children_of(chat["id"])
                 sessions.stop(chat["id"])
             delete_agent(agent_id, delete_folder=delete_folder)
             delete_notes_of(agent_id)
-            delete_sessions([chat["id"] for chat in chats])
-            for chat in chats:
+            deleted_ids = delete_sessions([chat["id"] for chat in chats])
+            for sid in deleted_ids:
                 try:
-                    sessions.remove_files(chat["id"])
+                    sessions.remove_files(sid)
                 except Exception:
                     pass
             return {"ok": True, "sessionsDeleted": len(chats)}

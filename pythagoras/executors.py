@@ -125,6 +125,10 @@ def _pi_args(opts: dict, session_dir: str, *, host: bool = True) -> list[str]:
             ext = os.path.join(_PI_EXTENSIONS_DIR, "heartbeat-note.mjs")
             if os.path.isfile(ext):
                 args.extend(["-e", ext])
+        elif opts.get("subagentEnabled"):
+            ext = os.path.join(_PI_EXTENSIONS_DIR, "subagent.mjs")
+            if os.path.isfile(ext):
+                args.extend(["-e", ext])
     return args
 
 
@@ -193,6 +197,10 @@ def _pi_env(opts: Optional[dict] = None) -> dict:
             env["PYTHAGORAS_AGENT_ID"] = str(opts["agentId"])
         if opts.get("sessionId"):
             env["PYTHAGORAS_SESSION_ID"] = str(opts["sessionId"])
+        if opts.get("subagentMode"):
+            env["PYTHAGORAS_SUBAGENT_MODE"] = str(opts["subagentMode"])
+        if opts.get("subagentMaxParallel"):
+            env["PYTHAGORAS_SUBAGENT_MAX_PARALLEL"] = str(opts["subagentMaxParallel"])
     return env
 
 

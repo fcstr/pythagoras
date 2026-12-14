@@ -4,14 +4,32 @@ import { CanvasPanel } from "./CanvasPanel";
 import { displaySpeechText } from "../voice";
 import { latestBrowserActivity, latestTerminalActivity } from "../voice-browser";
 import { VoiceControl } from "./VoiceControl";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Streamdown, type DiagramPlugin } from "streamdown";
-import { LuGlobe, LuSquareTerminal, LuSquare, LuFileText, LuArrowUp, LuAudioLines } from "react-icons/lu";
-import { api, type PiCommand, type PortalEvent, type Session } from "../api";
+import {
+  LuArrowLeft,
+  LuArrowUp,
+  LuAudioLines,
+  LuFileText,
+  LuGitFork,
+  LuGlobe,
+  LuSquare,
+  LuSquareTerminal,
+} from "react-icons/lu";
+import {
+  api,
+  type PiCommand,
+  type PortalEvent,
+  type Session,
+  type SubagentItem,
+  type SubagentPool,
+} from "../api";
+import type { PlaceAgent } from "../session-folders";
 import { activity, buildTranscript, type Activity } from "../transcript";
 import { HAS_MERMAID, loadMermaidPlugin } from "../mermaid";
 import { useResolvedTheme } from "../theme";
 import { ComposerBar } from "./ComposerBar";
+import { SubagentsPanel } from "./SubagentsPanel";
 import { TerminalPanel } from "./TerminalPanel";
 
 /**
@@ -30,6 +48,8 @@ const CONTEXT_BLOCKS: { tag: string; label: string }[] = [
   { tag: "answer-from-primary", label: "Answer" },
   { tag: "channel-instructions", label: "Channel instructions" },
   { tag: "routine", label: "Routine" },
+  { tag: "heartbeat", label: "Heartbeat" },
+  { tag: "subagent-result", label: "Subagent result" },
 ];
 
 function splitContext(raw: string): { text: string; blocks: { label: string; body: string }[] } {
@@ -76,15 +96,20 @@ function ContextChip({ label, body }: { label: string; body: string }) {
 
 export function Chat({
   session,
+  parentSession,
+  agents = [],
   events,
   onSend,
   onAbort,
   onClientCommand,
+  onOpenSession,
   hasEarlier,
   loadingEarlier,
   onLoadEarlier,
 }: {
   session: Session;
+  parentSession?: Session | null;
+  agents?: readonly PlaceAgent[];
   events: PortalEvent[];
   hasEarlier?: boolean;
   loadingEarlier?: boolean;
@@ -93,6 +118,7 @@ export function Chat({
   onAbort: () => Promise<void>;
   /** Builtins the portal itself services — /settings, /new, /name. */
   onClientCommand: (name: string, args: string) => void | Promise<void>;
+  onOpenSession?: (id: string) => void;
 }) {
   const [input, setInput] = useState("");
   const [voiceMode, setVoiceMode] = useState(false);
@@ -106,6 +132,55 @@ export function Chat({
   const [browserUp, setBrowserUp] = useState(false);
   const [watching, setWatching] = useState(false);
   const [terminal, setTerminal] = useState(false);
+  const [subagentsOpen, setSubagentsOpen] = useState(false);
+  const [subagentItems, setSubagentItems] = useState<SubagentItem[]>([]);
+  const [subagentPool, setSubagentPool] = useState<SubagentPool>({
+    running: 0,
+    queued: 0,
+    maxParallel: 3,
+  });
+
+  const isTopLevel = !session.parent_id && session.kind !== "heartbeat";
+  const loadSubagents = useCallback(() => {
+    if (!isTopLevel) {
+      setSubagentItems([]);
+      return;
+    }
+    api
+      .sessionSubagents(session.id)
+      .then((r) => {
+        setSubagentItems(r.subagents);
+        setSubagentPool(r.pool);
+      })
+      .catch(() => {});
+  }, [session.id, isTopLevel]);
+
+  useEffect(() => {
+    setSubagentItems([]);
+    if (!isTopLevel) {
+      setSubagentsOpen(false);
+      return;
+    }
+    loadSubagents();
+    const t = setInterval(loadSubagents, 5000);
+    return () => clearInterval(t);
+  }, [loadSubagents, isTopLevel]);
+
+  // Refresh immediately whenever a subagent_update SSE event lands on this chat.
+  const subagentEventSeq = useMemo(() => {
+    for (let i = events.length - 1; i >= 0; i--) {
+      if (events[i].type === "subagent_update") return events[i].seq;
+    }
+    return 0;
+  }, [events]);
+  useEffect(() => {
+    if (subagentEventSeq) loadSubagents();
+  }, [subagentEventSeq, loadSubagents]);
+
+  const activeSubagents = useMemo(
+    () => subagentItems.filter((s) => s.status === "running" || s.status === "queued"),
+    [subagentItems],
+  );
   useWorkPanels(!voiceMode && watching, !voiceMode && terminal, canvasOpen, panel => { if(panel === "browser") setWatching(false); else if(panel === "terminal") setTerminal(false); else setCanvasOpen(false); });
   const browserPane = useRef<HTMLDivElement>(null);
 
@@ -273,6 +348,16 @@ export function Chat({
       <header className={voiceMode ? "hidden" : "border-b border-line px-4 py-3"}>
         <div className="mx-auto flex w-full max-w-3xl items-center gap-3">
         <div className="min-w-0">
+          {session.parent_id && onOpenSession && (
+            <button
+              type="button"
+              onClick={() => onOpenSession(session.parent_id!)}
+              className="mb-0.5 inline-flex items-center gap-1 text-[11px] text-accent hover:underline"
+            >
+              <LuArrowLeft className="h-3 w-3" />
+              Back to {parentSession?.title || "parent chat"}
+            </button>
+          )}
           <h2 className="truncate text-sm font-medium text-fg">{session.title}</h2>
           <p className="truncate font-mono text-[11px] text-fg-faint">{session.workspace}</p>
         </div>
@@ -281,6 +366,30 @@ export function Chat({
             <span className="rounded-md bg-warn/10 px-2 py-0.5 text-[11px] text-warn">
               interrupted — send a message to resume
             </span>
+          )}
+          {isTopLevel && (
+            <button
+              type="button"
+              onClick={() => setSubagentsOpen((v) => !v)}
+              title={subagentsOpen ? "Hide subagents panel" : "Show subagents & swarm workers"}
+              aria-expanded={subagentsOpen}
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs transition ${
+                subagentsOpen
+                  ? "border-accent/40 bg-accent/10 text-accent"
+                  : "border-line text-fg-muted hover:bg-fg/5 hover:text-fg"
+              }`}
+            >
+              <LuGitFork className="h-3.5 w-3.5" />
+              {activeSubagents.length > 0 ? (
+                <span className="rounded-full bg-accent px-1.5 text-[10px] font-semibold text-canvas">
+                  {activeSubagents.length}
+                </span>
+              ) : subagentItems.length > 0 ? (
+                <span className="text-[10px] tabular-nums text-fg-faint">
+                  {subagentItems.length}
+                </span>
+              ) : null}
+            </button>
           )}
           {browserUp && (
             <button
@@ -314,6 +423,26 @@ export function Chat({
           </button>
         </div>
         </div>
+        {isTopLevel && activeSubagents.length > 0 && (
+          <div className="mx-auto mt-2 flex w-full max-w-3xl flex-wrap items-center gap-1.5">
+            {activeSubagents.map((sub) => (
+              <button
+                key={sub.id}
+                type="button"
+                onClick={() => (onOpenSession ? onOpenSession(sub.id) : setSubagentsOpen(true))}
+                title={`${sub.title} (${sub.status}) — click to open child chat`}
+                className="inline-flex max-w-[14rem] items-center gap-1.5 rounded-full border border-accent/30 bg-accent/10 px-2.5 py-0.5 text-[11px] text-accent transition hover:bg-accent/20"
+              >
+                <span
+                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                    sub.status === "queued" ? "bg-warn animate-pulse" : "bg-accent animate-pulse"
+                  }`}
+                />
+                <span className="truncate">{sub.title}</span>
+              </button>
+            ))}
+          </div>
+        )}
       </header>
 
       <div className={voiceMode ? "hidden" : "flex min-h-0 flex-1"}>
@@ -515,7 +644,7 @@ export function Chat({
       {/* Beside the conversation rather than above it: the page changing while
           the agent explains what it is doing is the thing worth seeing, and a
           strip across the top pushed the transcript out of view to show it. */}
-      {(watching || terminal) && (
+      {(watching || terminal || subagentsOpen) && (
         <>
           <div
             onPointerDown={dragWidth}
@@ -530,7 +659,7 @@ export function Chat({
             {watching && (
               <div
                 className="flex min-h-0 flex-col bg-black"
-                style={{ flex: terminal ? `${split} 1 0%` : "1 1 0%" }}
+                style={{ flex: terminal || subagentsOpen ? `${split} 1 0%` : "1 1 0%" }}
               >
                 <div className="flex items-center gap-2 border-b border-line bg-surface px-3 py-1.5">
                   <span className="text-[11px] text-fg-subtle">Browser</span>
@@ -557,7 +686,7 @@ export function Chat({
               </div>
             )}
 
-            {watching && terminal && (
+            {watching && (terminal || subagentsOpen) && (
               <div
                 onPointerDown={dragSplit}
                 title="Drag to resize"
@@ -568,7 +697,7 @@ export function Chat({
             {terminal && (
               <div
                 className="flex min-h-0 flex-col"
-                style={{ flex: watching ? `${1 - split} 1 0%` : "1 1 0%" }}
+                style={{ flex: watching || subagentsOpen ? `${1 - split} 1 0%` : "1 1 0%" }}
               >
                 <div className="flex items-center gap-2 border-b border-line bg-surface px-3 py-1.5">
                   <span className="text-[11px] text-fg-subtle">Terminal</span>
@@ -586,6 +715,22 @@ export function Chat({
                 <div className="min-h-0 flex-1">
                   <TerminalPanel sessionId={session.id} />
                 </div>
+              </div>
+            )}
+
+            {terminal && subagentsOpen && <div className="h-px shrink-0 bg-line" />}
+
+            {subagentsOpen && isTopLevel && (
+              <div className="flex min-h-0 flex-1 flex-col">
+                <SubagentsPanel
+                  sessionId={session.id}
+                  items={subagentItems}
+                  pool={subagentPool}
+                  agents={agents}
+                  onOpenChat={(id) => onOpenSession?.(id)}
+                  onRefresh={loadSubagents}
+                  onClose={() => setSubagentsOpen(false)}
+                />
               </div>
             )}
           </aside>
