@@ -1,18 +1,20 @@
 import { appendLiveEvent, resetLiveEvents } from "./live-events";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Navigate, Route, Routes, useNavigate, useParams } from "react-router-dom";
-import { api, type PortalEvent, type Session, type SessionStatus, type Workspace } from "./api";
+import { api, type PortalEvent, type Session, type SessionStatus } from "./api";
 import { Sidebar } from "./components/Sidebar";
 import { Chat } from "./components/Chat";
 import { Login } from "./components/Login";
 import { ConfigModal } from "./components/ConfigModal";
 import { ExtensionDialog, type UiRequest } from "./components/ExtensionDialog";
 import { SessionsPage } from "./components/SessionsPage";
+import { ProjectsPage } from "./components/ProjectsPage";
 import { AgentPage } from "./components/AgentPage";
 import { RoutinesPage } from "./components/RoutinesPage";
 import { AuditPage } from "./components/AuditPanel";
 import { BrowserPage } from "./components/BrowserPage";
 import { ThemeSwitcher } from "./components/ThemeSwitcher";
+import { usePlaces } from "./use-session-folders";
 
 // Legacy routes ("session", "global") still resolve — old links stay valid.
 type Tab = "general" | "extensions" | "advanced";
@@ -50,6 +52,7 @@ export default function App() {
     <Routes>
       <Route path="/" element={<Shell />} />
       <Route path="/sessions" element={<Shell view="sessions" />} />
+      <Route path="/projects" element={<Shell view="projects" />} />
       <Route path="/agent" element={<Shell view="agent" />} />
       <Route path="/routines" element={<Shell view="routines" />} />
       <Route path="/browser" element={<Shell view="browser" />} />
@@ -69,17 +72,17 @@ function Shell({
   view = "chat",
 }: {
   settings?: boolean;
-  view?: "chat" | "sessions" | "agent" | "routines" | "browser" | "audit";
+  view?: "chat" | "sessions" | "projects" | "agent" | "routines" | "browser" | "audit";
 }) {
   const { sessionId, tab } = useParams<{ sessionId?: string; tab?: string }>();
   const navigate = useNavigate();
 
   const [sessions, setSessions] = useState<Session[]>([]);
+  const [sessionsAsked, setSessionsAsked] = useState(false);
   // The task list deliberately excludes agent and routine sessions, but their
   // URLs still have to open — the Agent and Routines pages link straight to
   // them, and without this those links landed on the empty state.
   const [other, setOther] = useState<Session | null>(null);
-  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [executor, setExecutor] = useState("host");
   // Asked once: the browser is optional, and the answer only changes when
   // somebody starts or stops a container.
@@ -92,28 +95,40 @@ function Shell({
   const [uiQueue, setUiQueue] = useState<UiRequest[]>([]);
   const esRef = useRef<EventSource | null>(null);
 
+  const { places, reload: reloadPlaces } = usePlaces(sessions, sessionsAsked);
+
   const refreshSessions = useCallback(async () => {
     const r = await api.sessions();
     setSessions(r.sessions);
+    setSessionsAsked(true);
     setExecutor(r.executor);
     return r.sessions;
   }, []);
+
+  /** Starts a chat in `workspace` (or Home when omitted) and opens it. */
+  const startChat = useCallback(
+    async (workspace?: string) => {
+      const s = await api.createSession(workspace);
+      await refreshSessions();
+      navigate(`/s/${s.id}`);
+    },
+    [refreshSessions, navigate],
+  );
 
   useEffect(() => {
     refreshSessions()
       .then((list) => {
         // Landing on "/" opens the most recent session — but only "/". The
-        // Sessions and Agents pages have no sessionId either, and without the
-        // view check they were redirected away the moment they loaded.
+        // Sessions, Projects, and Agent pages have no sessionId either, and
+        // without the view check they were redirected away on load.
         if (!sessionId && !settings && view === "chat" && list[0]) {
           navigate(`/s/${list[0].id}`, { replace: true });
         }
       })
-      .catch((e) => setError(String(e)));
-    api
-      .workspaces()
-      .then((r) => setWorkspaces(r.workspaces))
-      .catch(() => {});
+      .catch((e) => {
+        setSessionsAsked(true);
+        setError(String(e));
+      });
     api
       .browser()
       .then((b) => setHasBrowser(b.running || b.sessions.length > 0 || b.routines.length > 0))
@@ -225,18 +240,15 @@ function Shell({
     <div className="flex h-screen bg-canvas">
       <Sidebar
         sessions={sessions}
-        workspaces={workspaces}
+        places={places}
         executor={executor}
         activeId={sessionId ?? null}
         view={view}
         hasBrowser={hasBrowser}
         onNavigate={(to) => navigate(`/${to}`)}
+        onOpenFolder={(key) => navigate(`/sessions?folder=${encodeURIComponent(key)}`)}
         onSelect={(id) => navigate(`/s/${id}`)}
-        onCreate={async (workspacePath) => {
-          const s = await api.createSession(workspacePath);
-          await refreshSessions();
-          navigate(`/s/${s.id}`);
-        }}
+        onNewChat={startChat}
         onDelete={async (id) => {
           try {
             await api.deleteSession(id);
@@ -265,12 +277,6 @@ function Shell({
         onOpenSettings={() =>
           navigate(sessionId ? `/s/${sessionId}/settings/general` : "/settings/general")
         }
-        onCreateWorkspace={async (name) => {
-          const created = await api.createWorkspace(name);
-          const list = await api.workspaces();
-          setWorkspaces(list.workspaces);
-          return created;
-        }}
       />
 
       <main className="flex min-w-0 flex-1 flex-col">
@@ -278,7 +284,9 @@ function Shell({
         {view === "sessions" ? (
           <SessionsPage
             sessions={sessions}
+            places={places}
             onSelect={(id) => navigate(`/s/${id}`)}
+            onNewChat={startChat}
             onDelete={async (id) => {
               await api.deleteSession(id);
               await refreshSessions();
@@ -286,6 +294,16 @@ function Shell({
             onPin={async (id, pinned) => {
               await api.pinSession(id, pinned);
               refreshSessions();
+            }}
+          />
+        ) : view === "projects" ? (
+          <ProjectsPage
+            sessions={sessions}
+            onOpenChat={(id) => navigate(`/s/${id}`)}
+            onNewChat={(workspace) => startChat(workspace)}
+            onChanged={() => {
+              refreshSessions().catch(() => {});
+              reloadPlaces();
             }}
           />
         ) : view === "agent" ? (
@@ -332,10 +350,8 @@ function Shell({
               try {
                 if (name === "settings") {
                   navigate(`/s/${active.id}/settings/general`);
-                } else if (name === "new") {
-                  const s = await api.createSession(active.workspace);
-                  await refreshSessions();
-                  navigate(`/s/${s.id}`);
+                } else if (name === "new" || name === "clear") {
+                  await startChat(active.workspace);
                 } else if (name === "name" && args.trim()) {
                   await api.renameSession(active.id, args.trim());
                   refreshSessions().catch(() => {});

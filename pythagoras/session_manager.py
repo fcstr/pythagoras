@@ -30,6 +30,7 @@ from .db import (
 from .executors import apply_initial_model, build_executor, EXECUTOR_KIND
 from .live_events import LiveEvents
 from .pi_builtins import find_server_builtin, run_builtin
+from .projects import remove_session_files
 from .runner import default_socket_path, is_socket_alive
 from .runner_client import RemotePiClient, RunnerClient, spawn_detached_runner
 
@@ -213,6 +214,21 @@ class SessionManager:
         with self._lock:
             live = self._live.get(session_id)
         return bool(live and live["client"].running)
+
+    def is_busy(self, session_id: str) -> bool:
+        """True while a session is actively executing a turn, ask(), or compaction."""
+        with self._lock:
+            if session_id in self._compacting:
+                return True
+            ask_lock = self._asking.get(session_id)
+            if ask_lock is not None and ask_lock.locked():
+                return True
+        session = get_session(session_id)
+        return bool(session and session.get("status") == "running")
+
+    def remove_files(self, session_id: str) -> bool:
+        """Remove pi's on-disk conversation folder for a deleted session."""
+        return remove_session_files(SESSION_ROOT, session_id)
 
     def live_snapshot(self, session_id: str) -> list[dict]:
         if self._runner:
