@@ -9,15 +9,17 @@
 </p>
 
 <p align="center">
-  <a href="https://fcstr.github.io/pythagoras/">Documentation</a> ·
-  <a href="https://fcstr.github.io/pythagoras/guide/deploying">Deploying</a> ·
-  <a href="https://fcstr.github.io/pythagoras/channels/writing-a-channel">Write a channel</a>
+  <a href="docs/index.md">Documentation</a> ·
+  <a href="docs/guide/deploying.md">Deploying</a> ·
+  <a href="docs/guide/updates.md">Live updates</a> ·
+  <a href="docs/channels/writing-a-channel.md">Write a channel</a>
 </p>
 
 ---
 
-Runs are owned by the server, not by your tab. Every event pi emits is appended to a log, so
-reconnecting replays exactly what you missed and then continues live.
+Runs are owned by the server, not by your tab. Every durable event pi emits is appended to a
+SQLite WAL event log by a persistent runner daemon, so reconnecting — even across a web portal
+restart or live update — replays exactly what you missed and continues live.
 
 A fresh agent session starts at **roughly 3.8k tokens** of system context — the agent's
 identity and memory, its tool schemas, and a one-line listing of every installed skill. Skill
@@ -34,47 +36,58 @@ docker compose up -d --build
 
 Then open `http://<host>:4100`.
 
-The container uses host networking, so pi and its extensions reach services on
-the box at `127.0.0.1` — a llama.cpp server on `:8080`, for example — exactly as
-they would outside a container.
+Compose starts two containers sharing the `portal-data` volume: `pythagoras-runner` (which owns
+running `pi --mode rpc` processes) and `pythagoras` (the Python web portal). Both use host
+networking, so pi and its extensions reach services on the box at `127.0.0.1` — a `llama.cpp`
+server on `:8080`, for example — exactly as they would outside a container.
 
 ## How it works
 
-```
-Browser ──SSE (replay + tail)──▶ portal ──JSONL over stdio──▶ pi --mode rpc
-                                    │
-                                    └─▶ SQLite: sessions + full event log
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/public/diagrams/architecture-overview-dark.svg" />
+  <img src="docs/public/diagrams/architecture-overview-light.svg" alt="Pythagoras system architecture: Web UI and Chat Channels connect to the Python portal, which communicates over a Unix socket with the persistent runner daemon owning pi --mode rpc processes, sharing SQLite WAL storage and optional Browser/Voice add-ons." />
+</picture>
 
-The browser never drives the agent. Submitting a prompt returns as soon as pi *accepts* it;
-the run continues server-side. The client reconnects with the last event id it saw
-(`?since=`), so nothing is lost and nothing is duplicated.
+The browser never drives the agent. Submitting a prompt (`POST /api/sessions/:id/prompt`)
+returns as soon as pi *accepts* it; the run continues under `pythagoras-runner`. Every durable
+event is persisted to SQLite with a monotonic `seq`, and the client reconnects with `?since=`
+so nothing is lost and nothing is duplicated.
 
 ## Execution modes
 
 | `EXECUTOR` | What it does |
 |---|---|
-| `host` (default) | pi runs inside the portal container, working directly on the repos mounted at `/projects`. Fast, real git, full access to those directories. |
-| `container` | Each task gets its own container with only its project mounted, dropped capabilities, `no-new-privileges`, and memory/CPU/PID caps. Needs the Docker socket mount. |
+| `host` (default) | `pi --mode rpc` runs inside the runner container (or host), working directly on the repos mounted at `/workspaces`. Fast, real git, full access to those directories. |
+| `container` | Each task gets its own container with only its workspace mounted, dropped capabilities, `no-new-privileges`, and memory/CPU/PID caps. Needs the Docker socket mount. |
 
 pi has **no approval prompts** — by design it runs with the permissions of its process
 ("real isolation needs to come from the OS or a container boundary"). That is what makes
 unattended runs possible, and also why `PORTAL_PASSWORD` is required and why the portal
 should stay on Tailscale/LAN rather than the public internet.
 
-## Config panel
+## Session controls & Settings
 
-The **Config** button in a task opens the web equivalent of pi's TUI slash commands, in three tabs:
+Per-session controls live directly in the **pills under the composer** — searchable model
+picker, effort slider, live context usage donut, auto-compaction toggle, and compact-now —
+alongside built-in **Canvases**, **Terminal**, and optional **Voice** and **Browser** controls.
 
-- **Session** — model (searchable across the whole provider catalogue), thinking level, live
-  context usage / tokens / cost, auto-compaction toggle, and compact-now. Read from the running
-  pi process, so it reflects what that session is actually using.
-- **Global** — provider, default model and default thinking level applied to every **newly
-  started** session. Stored in the portal database, so they outlive restarts and override the
-  env defaults. Running sessions keep their own settings.
-- **Packages** — install, remove and update pi packages (extensions, skills, prompts, themes)
-  from npm, git, a URL or a path. They install under a persistent home directory, so they
-  survive container rebuilds.
+**Settings** (bottom of the sidebar, or `/settings`) configures the whole portal:
+
+- **General** — default provider, model, thinking level, compaction (`Keep recent`), and default
+  routine report destination.
+- **Channels** — configure and supervise Telegram, Slack, Discord, Webhook, or custom channel
+  packages.
+- **People** — roster, roles (`Primary`, `Colleague`, `Guest`, `Blocked`), approvals, and
+  per-tool rules.
+- **Add-ons** — one-click Docker install and lifecycle controls for **Browser** (Chromium +
+  KasmVNC + Playwright MCP) and **Voice** (Whisper.cpp + Breeze-TTS-2).
+- **Skills** — create, edit, toggle, and import skills from GitHub repositories.
+- **MCP** — manage `mcp.json` servers via paste, form, or raw JSON.
+- **Extensions** — install, configure, update, and remove pi packages (plus per-extension config
+  pages).
+- **Updates** — git-tag live auto-updater (`git`, `docker`, and `notify` modes) with zero
+  session interruption when `pythagoras-runner` is connected.
+- **Advanced** — direct validated editor for pi's `settings.json`.
 
 ## Configuration
 
@@ -82,11 +95,15 @@ The **Config** button in a task opens the web equivalent of pi's TUI slash comma
 |---|---|---|
 | `PORTAL_PASSWORD` | — | **Required.** Shared password for the UI. |
 | `PORTAL_SECRET` | random | HMAC key for the auth cookie. Set it so logins survive restarts. |
-| `WORKSPACES_DIR` | `/root/repos` | Host directory holding the workspaces pi may work in. |
+| `PORT` | `4100` (Compose) / `3000` (direct) | HTTP listen port. |
+| `WORKSPACES_DIR` | `/root/repos` | Host directory mounted at `/workspaces` (`WORKSPACE_ROOT`) in Compose. |
 | `EXECUTOR` | `host` | `host` or `container`. |
-| `PI_PROVIDER` / `PI_MODEL` | `openrouter` / `anthropic/claude-sonnet-5` | Passed through to pi. |
-| `OPENROUTER_API_KEY` etc. | — | Provider credentials, forwarded to pi. |
+| `RUNNER_SOCKET` | `/data/run/runner.sock` | Unix domain socket shared between the web portal and `pythagoras-runner`. |
+| `PI_PROVIDER` / `PI_MODEL` / `PI_THINKING_LEVEL` | — | Optional overrides (left empty in `docker-compose.yml` so pi's `settings.json` decides). |
+| `OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY` | — | Provider credentials forwarded to `pi`. |
 | `TASK_MEMORY_MB` / `TASK_CPUS` / `TASK_PIDS_LIMIT` | `2048` / `2` / `512` | Per-task caps in `container` mode. |
+
+See [docs/reference/configuration.md](docs/reference/configuration.md) for the complete list.
 
 ## Sessions and workspaces
 
@@ -97,20 +114,22 @@ same name. Pick an existing workspace from the dropdown to continue in one you a
 
 Each session has its own pi conversation, workspace, and status. The sidebar shows
 them all with a live status dot: running, idle, error, or **interrupted** — meaning the
-server restarted while that task was mid-run. Sessions are marked interrupted rather than
-left spinning forever; sending another message resumes the conversation.
+runner (or an in-process portal) restarted while that task was mid-run. Sending another
+message resumes the conversation.
 
 ## Limitations
 
-- A session does not survive a **portal restart**, only a browser disconnect. pi persists its
-  own session files, so the conversation is intact and can be continued, but the in-flight
-  run stops.
+- Active sessions survive a **web portal restart or live update** when connected to the
+  persistent `pythagoras-runner` daemon (default). If `pythagoras-runner` itself restarts — or
+  if the portal is forced into `RUNNER_MODE=inprocess` — in-flight runs stop and are marked
+  `interrupted`; pi's session file and the SQLite transcript remain intact so sending another
+  message continues the conversation.
 - Two sessions pointed at the same workspace in `host` mode will edit the same working tree.
   Use `container` mode or separate workspaces if you want to run those in parallel.
 
 ## Documentation
 
-Full docs live in `docs/` and are a VitePress site.
+Full docs live in `docs/` and are built with VitePress.
 
 ```bash
 npm run docs         # dev server

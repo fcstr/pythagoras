@@ -18,10 +18,10 @@ feedback; a chat bubble saying `/models` would be noise.
 
 ## Builtins
 
-pi's builtin commands are implemented by whichever mode is running — the TUI
-draws its own — so the portal supplies them. The names and descriptions are read
-from the SDK's own `BUILTIN_SLASH_COMMANDS`, so they track pi's releases rather
-than drifting from a copy.
+pi's builtin commands are implemented by whichever frontend mode is running —
+`pi --mode rpc`'s `get_commands` returns only extensions, prompt templates, and
+skills, while the TUI draws its own builtins — so the portal supplies the
+portal-compatible builtins in `pythagoras/pi_builtins.py`.
 
 Only the ones the portal can actually service are offered. `/quit`, `/hotkeys`,
 `/trust` and the auth commands are terminal concerns; listing them would be a
@@ -53,14 +53,14 @@ Anything an installed package registers appears automatically. Install
 /models  [extension]  Browse Llama.cpp models
 ```
 
-Interactive commands work because the portal binds a UI context when it creates
-the session. Without one, pi hands the extension a default immediately and a
-command that asks a question appears to do nothing. Dialogs are rendered as a
-modal — select, confirm, input and editor are all supported.
+Interactive commands work because the portal handles `extension_ui_request`
+events streamed over `pi --mode rpc` and delivers the user's choice back via
+`POST /api/sessions/:id/ui-response`. Dialogs render as a modal — select,
+confirm, input and editor are all supported.
 
-Dialog events are deliberately never persisted. A stored one would be replayed
-to every future reader, so reloading the page reopened a menu whose extension
-had long since stopped waiting.
+Dialog events are deliberately never persisted (they carry a negative `seq`). A
+stored one would be replayed to every future reader, so reloading the page would
+reopen a menu whose extension had long since stopped waiting.
 
 ## Adding more
 

@@ -9,7 +9,7 @@ can say in a sentence.
 | **Primary** | Everything. You. |
 | **Colleague** | Read, search, explain. Anything else needs your say-so. |
 | **Guest** | Answers what they ask, volunteers nothing. |
-| **Blocked** | Never reaches the agent. |
+| **Blocked** | Never reaches the agent (`unknown` in the HTTP API). |
 
 ## What a colleague may do
 

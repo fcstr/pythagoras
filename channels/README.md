@@ -102,21 +102,23 @@ reply text.
 
 `meta.session` is required: each distinct key gets its own session, so decide
 what counts as one conversation on your platform. The key is prefixed with the
-channel id before storage, so two channels using the same key stay separate.
+channel **slug** before storage, so two channels using the same key stay
+separate and recreating a channel under the same slug reconnects its
+conversations.
 
 ```js
 const reply = await ctx.ask("Deploy the staging branch", {
   session: `chat:${chatId}`,
   title: "Engineering",
-  chatId,
+  from: { id: String(userId), name: userName },
+  onReply: (body) => sendBack(body),
 });
-await sendBack(reply);
+if (reply) await sendBack(reply);
 ```
 
-## Status
+## Documentation
 
-The loader, the installer and the settings UI are in place. The runtime that
-calls `start()` is not — it needs the agent session, which does not exist yet,
-so `start()` is currently defined but never invoked and channels report
-"not connected". Write against this contract now; it is what the runtime will
-call.
+Full channel and supervisor documentation lives in:
+
+- [Agent and channels](../docs/channels/index.md)
+- [Writing a channel](../docs/channels/writing-a-channel.md)

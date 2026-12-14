@@ -1,0 +1,198 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Pythagoras System Architecture",
+    "output": "architecture-overview/architecture-overview.html",
+    "locale": "en",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/fcstr/pythagoras.git",
+      "revision": "d86d3d40ecc451c3b556e92e4ebe6af1302979a9"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "browser",
+      "type": "frontend",
+      "label": "Web UI",
+      "sublabel": "React + Vite SPA",
+      "sources": [
+        { "path": "web/src/App.tsx", "line": 48, "end_line": 64, "label": "SPA routes" },
+        { "path": "web/src/App.tsx", "line": 134, "end_line": 146, "label": "SSE EventSource" }
+      ]
+    },
+    {
+      "id": "channels",
+      "type": "external",
+      "label": "Chat Channels",
+      "sublabel": "Telegram / Slack / Discord / Webhook",
+      "sources": [
+        { "path": "pythagoras/channel_loader.py", "line": 136, "end_line": 160, "label": "Channel discovery" },
+        { "path": "pythagoras/channel_supervisor.py", "line": 421, "end_line": 450, "label": "Channel supervisor" }
+      ]
+    },
+    {
+      "id": "portal",
+      "type": "backend",
+      "label": "Pythagoras Portal",
+      "sublabel": "Python HTTP + SSE :4100",
+      "tag": "auto-updater + supervisors",
+      "sources": [
+        { "path": "pythagoras/app.py", "line": 102, "end_line": 136, "label": "HTTP app & auth" },
+        { "path": "pythagoras/app.py", "line": 836, "end_line": 910, "label": "Server runtime" }
+      ]
+    },
+    {
+      "id": "sqlite",
+      "type": "database",
+      "label": "SQLite WAL",
+      "sublabel": "/data/portal.db",
+      "tag": "events + sessions + config",
+      "sources": [
+        { "path": "pythagoras/db.py", "line": 25, "end_line": 80, "label": "Core schema" },
+        { "path": "pythagoras/db.py", "line": 443, "end_line": 465, "label": "Event append" }
+      ]
+    },
+    {
+      "id": "runner",
+      "type": "messagebus",
+      "label": "Persistent Runner",
+      "sublabel": "pythagoras.runner daemon",
+      "tag": "survives portal updates",
+      "sources": [
+        { "path": "pythagoras/runner.py", "line": 99, "end_line": 160, "label": "RunnerServer" },
+        { "path": "pythagoras/session_manager.py", "line": 127, "end_line": 170, "label": "Runner attach" }
+      ]
+    },
+    {
+      "id": "pi",
+      "type": "backend",
+      "label": "pi --mode rpc",
+      "sublabel": "host or container executor",
+      "tag": "JSONL over stdio",
+      "sources": [
+        { "path": "pythagoras/executors.py", "line": 163, "end_line": 220, "label": "Host & container" },
+        { "path": "pythagoras/pi_rpc.py", "line": 25, "end_line": 55, "label": "PiRpcClient" }
+      ]
+    },
+    {
+      "id": "addons",
+      "type": "cloud",
+      "label": "Managed Add-ons",
+      "sublabel": "Browser CDP + Voice GPU",
+      "tag": "Docker socket lifecycle",
+      "sources": [
+        { "path": "pythagoras/browser_service.py", "line": 30, "end_line": 55, "label": "Browser container" },
+        { "path": "pythagoras/voice_service.py", "line": 29, "end_line": 45, "label": "Voice container" }
+      ]
+    },
+    {
+      "id": "llm",
+      "type": "cloud",
+      "label": "LLM Providers",
+      "sublabel": "Cloud APIs or llama.cpp",
+      "sources": [
+        { "path": "pythagoras/executors.py", "line": 104, "end_line": 150, "label": "RPC model select" },
+        { "path": "pythagoras/llama_progress.py", "line": 211, "end_line": 246, "label": "Prefill proxy" }
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Docker Host / Persistent Data (/data & /workspaces)",
+      "wraps": ["portal", "sqlite", "runner", "pi", "addons"]
+    }
+  ],
+  "connections": [
+    {
+      "id": "browser-portal",
+      "from": "browser",
+      "to": "portal",
+      "label": "HTTP + SSE (?since=)",
+      "variant": "emphasis"
+    },
+    {
+      "id": "channels-portal",
+      "from": "channels",
+      "to": "portal",
+      "label": "channel bridge",
+      "variant": "default"
+    },
+    {
+      "id": "portal-sqlite",
+      "from": "portal",
+      "to": "sqlite",
+      "label": "state + replay",
+      "variant": "default"
+    },
+    {
+      "id": "portal-runner",
+      "from": "portal",
+      "to": "runner",
+      "label": "Unix socket NDJSON",
+      "variant": "emphasis"
+    },
+    {
+      "id": "runner-sqlite",
+      "from": "runner",
+      "to": "sqlite",
+      "label": "append events",
+      "variant": "default"
+    },
+    {
+      "id": "runner-pi",
+      "from": "runner",
+      "to": "pi",
+      "label": "JSONL stdio",
+      "variant": "emphasis"
+    },
+    {
+      "id": "portal-addons",
+      "from": "portal",
+      "to": "addons",
+      "label": "Docker API + proxy",
+      "variant": "dashed"
+    },
+    {
+      "id": "pi-llm",
+      "from": "pi",
+      "to": "llm",
+      "label": "completions",
+      "variant": "default"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Fire-and-Forget Runs",
+      "items": [
+        "POST /prompt returns on acceptance while pi keeps working server-side",
+        "Every durable event is persisted to SQLite WAL with a monotonic seq",
+        "Reconnecting browsers replay missed events via ?since= before tailing live"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Zero-Downtime Restarts",
+      "items": [
+        "pythagoras.runner owns pi --mode rpc processes independently of the web portal",
+        "Portal updates and restarts reattach to live sessions over /data/run/runner.sock",
+        "Both host and container executors share the same JSONL RPC transport"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Optional Extensions & Add-ons",
+      "items": [
+        "Channels run Node/ESM or Python packages with people roles and approvals",
+        "Browser (Chromium CDP/KasmVNC) and Voice (Whisper + Breeze) install on demand",
+        "A loopback prefill proxy tracks llama.cpp prompt progress before first token"
+      ]
+    }
+  ]
+}

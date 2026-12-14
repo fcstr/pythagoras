@@ -1,0 +1,170 @@
+{
+  "schema_version": 1,
+  "diagram_type": "dataflow",
+  "meta": {
+    "title": "Parallel Voice Control Pipeline",
+    "output": "voice-pipeline/voice-pipeline.html",
+    "locale": "en",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/fcstr/pythagoras.git",
+      "revision": "d86d3d40ecc451c3b556e92e4ebe6af1302979a9"
+    }
+  },
+  "stages": [
+    { "label": "Capture" },
+    { "label": "Transcribe" },
+    { "label": "Reason" },
+    { "label": "Synthesize" },
+    { "label": "Playback" }
+  ],
+  "nodes": [
+    {
+      "id": "vad",
+      "type": "frontend",
+      "label": "Silero V5 VAD",
+      "sublabel": "browser WASM mic",
+      "stage": 0,
+      "row": 0,
+      "tag": "16 kHz mono WAV",
+      "sources": [
+        { "path": "web/src/hands-free.ts", "line": 35, "end_line": 75, "label": "HandsFreeVoice" }
+      ]
+    },
+    {
+      "id": "whisper",
+      "type": "cloud",
+      "label": "Whisper.cpp",
+      "sublabel": "CPU :8188/inference",
+      "stage": 1,
+      "row": 0,
+      "tag": "speculative ~2s",
+      "sources": [
+        { "path": "pythagoras/api_voice.py", "line": 358, "end_line": 392, "label": "POST /voice/transcribe" },
+        { "path": "pythagoras/voice_service.py", "line": 32, "end_line": 34, "label": "Managed Whisper URL" }
+      ]
+    },
+    {
+      "id": "agent",
+      "type": "backend",
+      "label": "Portal + pi RPC",
+      "sublabel": "[Audio mode] turn",
+      "stage": 2,
+      "row": 0,
+      "tag": "streaming SSE",
+      "sources": [
+        { "path": "pythagoras/app.py", "line": 397, "end_line": 411, "label": "Voice prompt submit" }
+      ]
+    },
+    {
+      "id": "chunker",
+      "type": "frontend",
+      "label": "Speech Pipeline",
+      "sublabel": "sentence queue <=600c",
+      "stage": 2,
+      "row": 1,
+      "tag": "2 phrases ahead",
+      "sources": [
+        { "path": "web/src/speech-pipeline.ts", "line": 5, "end_line": 58, "label": "SpeechPipeline" }
+      ]
+    },
+    {
+      "id": "breeze",
+      "type": "cloud",
+      "label": "Breeze audio.cpp",
+      "sublabel": "GPU Q8_0 :7862",
+      "stage": 3,
+      "row": 0,
+      "tag": "lazy VRAM lease",
+      "sources": [
+        { "path": "pythagoras/api_voice.py", "line": 393, "end_line": 438, "label": "POST /voice/speech" },
+        { "path": "pythagoras/api_voice.py", "line": 332, "end_line": 356, "label": "Tab lease API" }
+      ]
+    },
+    {
+      "id": "presets",
+      "type": "database",
+      "label": "Voice Presets",
+      "sublabel": "SQLite + /data/voices",
+      "stage": 3,
+      "row": 1,
+      "sources": [
+        { "path": "pythagoras/api_voice.py", "line": 219, "end_line": 244, "label": "Presets endpoints" }
+      ]
+    },
+    {
+      "id": "player",
+      "type": "frontend",
+      "label": "Web Audio Player",
+      "sublabel": "24 kHz PCM + orb UI",
+      "stage": 4,
+      "row": 0,
+      "tag": "256 ms barge-in",
+      "sources": [
+        { "path": "web/src/pcm-stream.ts", "line": 48, "end_line": 100, "label": "PCM stream player" }
+      ]
+    }
+  ],
+  "flows": [
+    {
+      "id": "wav-to-whisper",
+      "from": "vad",
+      "to": "whisper",
+      "label": "rolling WAV",
+      "variant": "emphasis"
+    },
+    {
+      "id": "transcript-to-agent",
+      "from": "whisper",
+      "to": "agent",
+      "label": "final text",
+      "variant": "emphasis"
+    },
+    {
+      "id": "sse-to-chunker",
+      "from": "agent",
+      "to": "chunker",
+      "label": "text deltas",
+      "variant": "emphasis"
+    },
+    {
+      "id": "phrases-to-breeze",
+      "from": "chunker",
+      "to": "breeze",
+      "label": "sentence text",
+      "variant": "emphasis"
+    },
+    {
+      "id": "preset-to-breeze",
+      "from": "presets",
+      "to": "breeze",
+      "label": "ref WAV + desc",
+      "variant": "default"
+    },
+    {
+      "id": "pcm-to-player",
+      "from": "breeze",
+      "to": "player",
+      "label": "24 kHz PCM",
+      "variant": "emphasis"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Overlapped Stages",
+      "items": [
+        "Speculative Whisper snapshots overlap recognition with the silence window",
+        "Complete sentences stream to Breeze audio.cpp while earlier audio plays"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Barge-In & Lazy VRAM",
+      "items": [
+        "~256 ms of user speech cancels playback, synthesis, and the active agent turn",
+        "Per-tab leases (25s refresh, 75s expiry) unload Breeze from GPU when idle"
+      ]
+    }
+  ]
+}

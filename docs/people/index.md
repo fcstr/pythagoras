@@ -10,6 +10,12 @@ it to do, and what happens when somebody needs more than they have.
 - [Group chats](/people/groups) — one conversation, many senders
 - [Trust and its limits](/people/trust) — what identity is worth, and what is not covered
 
+<ArchifyDiagram
+  name="channels-and-people"
+  alt="Channels, People identity roster, stranger refusal gate, primary approval replies, and agent session routing workflow"
+  caption="How channel senders are identified, gated by role, approved via primary replies, and routed into scoped agent sessions."
+/>
+
 ## The roster
 
 Settings → **People** lists everyone who has ever messaged a channel, including

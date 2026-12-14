@@ -10,6 +10,12 @@ A real browser, in its own container, with a profile that stays signed in. You
 log into it once by hand; every run after that finds the accounts already there.
 **No password ever passes through the model.**
 
+<ArchifyDiagram
+  name="browser-addon"
+  alt="Architecture diagram of the managed pythagoras-browser Chromium and KasmVNC container, HTTPS reverse proxy, Playwright MCP over loopback CDP, and persistent profile volume"
+  caption="Browser isolation: you log in over HTTPS KasmVNC; the agent drives the same logged-in profile over loopback CDP via pinned Playwright MCP."
+/>
+
 ## Installing it
 
 **Settings → Add-ons → Browser → Install.** Nothing to edit, nothing to
@@ -52,33 +58,26 @@ The portal proxies the browser's UI at `/browser-ui`, so **Open browser** shows
 it inline with a fullscreen button, using the portal's own certificate and
 credential. No second password, no second certificate.
 
-That needs the portal itself on HTTPS. The VNC client gates on
+That needs the portal itself served over HTTPS. The VNC client gates on
 `isSecureContext`, and a frame only counts as secure when **every page above it**
 does — so an HTTPS frame inside an HTTP portal fails exactly as plain HTTP
-would. Without TLS the page says so and offers a tab instead.
+would. Without HTTPS the page says so and offers a tab instead.
 
-Give the portal a certificate:
-
-```
-PORTAL_TLS_DIR=/etc/pythagoras/certs
-PORTAL_TLS_CERT=/certs/portal.crt
-PORTAL_TLS_KEY=/certs/portal.key
-```
-
-A self-signed pair is enough:
+Put a TLS-terminating reverse proxy in front of the portal and forward
+`X-Forwarded-Proto: https` (the Python portal uses that header to mark the
+session cookie `Secure` and `SameSite=None; Partitioned`). On a tailnet,
+`tailscale serve` handles HTTPS automatically with a real certificate and no
+warnings:
 
 ```bash
-mkdir -p /etc/pythagoras/certs && cd /etc/pythagoras/certs
-openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
-  -keyout portal.key -out portal.crt -subj "/CN=pythagoras"
+tailscale serve --bg http://127.0.0.1:4100
 ```
 
-On a tailnet, `tailscale cert <machine>.<tailnet>.ts.net` gives a real one and
-no warnings at all.
+Caddy or nginx works the same way.
 
-The direct port still works if you would rather not: `https://<host>:3011`, with
-`BROWSER_USER` and `BROWSER_PASSWORD`, and its own self-signed certificate to
-accept.
+The direct port still works if you would rather not proxy HTTPS:
+`https://<host>:3011`, with `BROWSER_USER` and `BROWSER_PASSWORD`, and its own
+self-signed certificate to accept.
 
 Give the agent **its own accounts** rather than sharing yours. That is what
 makes it a teammate rather than a proxy, and it keeps a colleague's request from
@@ -86,21 +85,34 @@ reaching your personal mail.
 
 ## Letting the agent drive it
 
-The browser reaches the agent as MCP tools. Add one server in
-[Settings → MCP](/guide/mcp):
+The browser reaches the agent as MCP tools. Click **Browser → Connect** in the
+portal (or `POST /api/browser/connect`) to write the managed entry into
+[Settings → MCP](/guide/mcp) automatically, or add it manually:
 
 ```json
 {
   "browser": {
     "command": "npx",
-    "args": ["-y", "@playwright/mcp@latest", "--cdp-endpoint", "http://127.0.0.1:9222"]
+    "args": [
+      "-y",
+      "@playwright/mcp@0.0.79",
+      "--cdp-endpoint",
+      "http://127.0.0.1:9222",
+      "--snapshot-mode",
+      "none"
+    ],
+    "lifecycle": "lazy",
+    "excludeTools": ["browser_run_code_unsafe"]
   }
 }
 ```
 
 `--cdp-endpoint` is the whole trick: it **attaches to the running browser**
 instead of launching one. A Playwright MCP server without it starts its own
-throwaway Chromium, which is signed into nothing.
+throwaway Chromium, which is signed into nothing. The version is pinned
+(`0.0.79`) so upstream tool-schema changes do not break running agents, and
+`browser_run_code_unsafe` is hidden so arbitrary JavaScript cannot execute in an
+authenticated profile.
 
 ::: warning Do not run both
 A second, headless Playwright server is a way around everything on this page —
