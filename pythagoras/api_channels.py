@@ -12,6 +12,7 @@ import threading
 from typing import Any, Optional
 
 from .agent import agent_home
+from .agents import DEFAULT_AGENT, get_agent
 from .channel_loader import (
     channels_dir,
     install_channel_package,
@@ -77,6 +78,7 @@ def _to_api(row: dict[str, Any], kind: Optional[dict[str, Any]] = None) -> dict[
         "instructions": row.get("instructions") or "",
         "relayProgress": bool(row.get("relay_progress")),
         "relayTools": bool(row.get("relay_tools")),
+        "agentId": row.get("agent_id") or DEFAULT_AGENT,
         "sessionCount": count_channel_sessions(row["slug"]),
         **channel_supervisor.status(row["id"]),
         "created_at": row["created_at"],
@@ -170,9 +172,15 @@ def channels_routes(app: App) -> None:
 
         cid = nanoid(10)
         enabled = 0 if body.get("enabled") is False else 1
+        agent_id = ""
+        if isinstance(body.get("agentId"), str) and body["agentId"].strip():
+            aid = body["agentId"].strip()
+            if not get_agent(aid):
+                return error_response(400, f'Unknown agent "{aid}"')
+            agent_id = "" if aid == DEFAULT_AGENT else aid
         get_db().execute(
-            "INSERT INTO channels (id, slug, kind, name, enabled, config) VALUES (?, ?, ?, ?, ?, ?)",
-            (cid, slug, kind["id"], label, enabled, json.dumps(clean)),
+            "INSERT INTO channels (id, slug, kind, name, enabled, config, agent_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (cid, slug, kind["id"], label, enabled, json.dumps(clean), agent_id),
         )
         _sync_async()
         return _to_api(row_by_id(cid), kind)
@@ -226,6 +234,13 @@ def channels_routes(app: App) -> None:
         if isinstance(body.get("enabled"), bool):
             sets.append("enabled = ?")
             values.append(1 if body["enabled"] else 0)
+
+        if isinstance(body.get("agentId"), str):
+            aid = body["agentId"].strip()
+            if aid and not get_agent(aid):
+                return error_response(400, f'Unknown agent "{aid}"')
+            sets.append("agent_id = ?")
+            values.append("" if not aid or aid == DEFAULT_AGENT else aid)
 
         if isinstance(body.get("config"), dict):
             merged = _sanitise(kind, body["config"], _parse_config(row["config"]))

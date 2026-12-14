@@ -6,6 +6,7 @@ import os
 from typing import Callable, Union
 
 from .agent import agent_home
+from .agents import DEFAULT_AGENT, list_agents
 from .db import delete_sessions, list_sessions
 from .httpd import App, Response, error_response
 from .projects import (
@@ -57,13 +58,23 @@ def projects_routes(app: App, workspace_root: Union[str, Callable[[], str]]) -> 
         """
         root = _root()
         home = agent_home()
+        agents = [
+            {
+                "id": a["id"],
+                "name": a["name"],
+                "home": a["home"],
+                "first": a["id"] == DEFAULT_AGENT,
+            }
+            for a in list_agents()
+        ]
         try:
             if not os.path.isdir(root):
-                return {"root": root, "home": home, "projects": []}
+                return {"root": root, "home": home, "agents": agents, "projects": []}
             if req.query.get("bare") == "1":
                 return {
                     "root": root,
                     "home": home,
+                    "agents": agents,
                     "projects": [
                         {"name": p["name"], "path": p["path"]}
                         for p in list_projects(root)
@@ -80,7 +91,7 @@ def projects_routes(app: App, workspace_root: Union[str, Callable[[], str]]) -> 
                     "sessions": len(chats),
                     "lastActive": last_active,
                 })
-            return {"root": root, "home": home, "projects": projects}
+            return {"root": root, "home": home, "agents": agents, "projects": projects}
         except Exception as e:
             return _project_failure(e)
 

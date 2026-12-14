@@ -93,9 +93,17 @@ function Shell({
   const [loadingBefore, setLoadingBefore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [uiQueue, setUiQueue] = useState<UiRequest[]>([]);
+  const [unreadNotes, setUnreadNotes] = useState(0);
   const esRef = useRef<EventSource | null>(null);
 
   const { places, reload: reloadPlaces } = usePlaces(sessions, sessionsAsked);
+
+  const refreshUnread = useCallback(() => {
+    api
+      .agents()
+      .then((r) => setUnreadNotes(r.agents.reduce((sum, a) => sum + (a.unreadNotes || 0), 0)))
+      .catch(() => {});
+  }, []);
 
   const refreshSessions = useCallback(async () => {
     const r = await api.sessions();
@@ -105,10 +113,10 @@ function Shell({
     return r.sessions;
   }, []);
 
-  /** Starts a chat in `workspace` (or Home when omitted) and opens it. */
+  /** Starts a chat in `workspace` (or the agent's Home when omitted) and opens it. */
   const startChat = useCallback(
-    async (workspace?: string) => {
-      const s = await api.createSession(workspace);
+    async (workspace?: string, agentId?: string) => {
+      const s = await api.createSession(workspace, undefined, agentId);
       await refreshSessions();
       navigate(`/s/${s.id}`);
     },
@@ -129,13 +137,17 @@ function Shell({
         setSessionsAsked(true);
         setError(String(e));
       });
+    refreshUnread();
     api
       .browser()
       .then((b) => setHasBrowser(b.running || b.sessions.length > 0 || b.routines.length > 0))
       .catch(() => setHasBrowser(false));
-    const t = setInterval(() => refreshSessions().catch(() => {}), 5000);
+    const t = setInterval(() => {
+      refreshSessions().catch(() => {});
+      refreshUnread();
+    }, 5000);
     return () => clearInterval(t);
-  }, [refreshSessions, sessionId, settings, view, navigate]);
+  }, [refreshSessions, refreshUnread, sessionId, settings, view, navigate]);
 
   // Replay-then-tail for whichever session is in the URL.
   useEffect(() => {
@@ -241,6 +253,7 @@ function Shell({
       <Sidebar
         sessions={sessions}
         places={places}
+        unreadNotes={unreadNotes}
         executor={executor}
         activeId={sessionId ?? null}
         view={view}
@@ -299,15 +312,23 @@ function Shell({
         ) : view === "projects" ? (
           <ProjectsPage
             sessions={sessions}
+            agents={places?.agents}
             onOpenChat={(id) => navigate(`/s/${id}`)}
-            onNewChat={(workspace) => startChat(workspace)}
+            onNewChat={(workspace, agentId) => startChat(workspace, agentId)}
             onChanged={() => {
               refreshSessions().catch(() => {});
               reloadPlaces();
             }}
           />
         ) : view === "agent" ? (
-          <AgentPage onSelect={(id) => navigate(`/s/${id}`)} />
+          <AgentPage
+            onSelect={(id) => navigate(`/s/${id}`)}
+            onAgentsChanged={() => {
+              reloadPlaces();
+              refreshUnread();
+              refreshSessions().catch(() => {});
+            }}
+          />
         ) : view === "routines" ? (
           <RoutinesPage onOpenSession={(id) => navigate(`/s/${id}`)} />
         ) : view === "browser" ? (
@@ -351,7 +372,7 @@ function Shell({
                 if (name === "settings") {
                   navigate(`/s/${active.id}/settings/general`);
                 } else if (name === "new" || name === "clear") {
-                  await startChat(active.workspace);
+                  await startChat(active.workspace, active.agent_id ?? undefined);
                 } else if (name === "name" && args.trim()) {
                   await api.renameSession(active.id, args.trim());
                   refreshSessions().catch(() => {});

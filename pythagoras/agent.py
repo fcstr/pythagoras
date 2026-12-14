@@ -42,7 +42,13 @@ def unscope_key(channel_slug: str, stored: str) -> str:
 
 
 def resolve_channel_session(
-    *, channel_slug: str, key: str, title: Optional[str] = None, executor: str
+    *,
+    channel_slug: str,
+    key: str,
+    title: Optional[str] = None,
+    executor: str,
+    home: Optional[str] = None,
+    agent_id: Optional[str] = None,
 ) -> tuple[dict, bool]:
     """Find or create the session for one conversation on one channel.
 
@@ -58,14 +64,17 @@ def resolve_channel_session(
     if existing:
         return existing, False
 
+    workspace = os.path.abspath(home) if home else agent_home()
+    os.makedirs(workspace, exist_ok=True)
     create_session({
         "id": nanoid(12),
         "title": (title or "").strip()[:120] or key,
-        "workspace": agent_home(),
+        "workspace": workspace,
         "executor": executor,
         "kind": "agent",
         "channel_slug": channel_slug,
         "channel_key": scoped,
+        "agent_id": agent_id or "home",
     })
 
     # Re-read rather than construct: the row carries defaults this does not set.

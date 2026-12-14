@@ -7,6 +7,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Optional, Union
 
+from .agents import DEFAULT_AGENT, get_agent
 from .db import (
     _row,
     _rows,
@@ -18,7 +19,14 @@ from .db import (
 from .httpd import App, error_response
 from .live_events import nanoid
 from .routine_cron import is_valid_cron, next_run, parse_cron
-from .routine_supervisor import is_one_off, routine_supervisor, when_next
+from .routine_supervisor import (
+    MAX_TIMEOUT_MINUTES,
+    MIN_TIMEOUT_MINUTES,
+    default_timeout_minutes,
+    is_one_off,
+    routine_supervisor,
+    when_next,
+)
 from .slug import is_valid_slug, slugify
 
 
@@ -45,6 +53,8 @@ def _to_api(row: dict) -> dict:
         "freshSession": bool(row["fresh_session"]),
         "guard": row["guard"] == 1,
         "browser": row["browser"] == 1,
+        "agentId": row.get("agent_id") or DEFAULT_AGENT,
+        "timeoutMinutes": row.get("timeout_minutes"),
         # None inherits the portal default; "" is an explicit "never report".
         "reportChannel": row["report_channel"],
         "reportTarget": row["report_target"],
@@ -101,6 +111,30 @@ def _read_report(body: dict) -> dict:
     if isinstance(channel, str) and channel and isinstance(body.get("reportTarget"), str):
         return {"channel": channel, "target": body["reportTarget"]}
     return {"channel": None, "target": None}
+
+
+def _read_timeout(raw: object) -> tuple[Optional[int], Optional[str]]:
+    """Parse optional per-routine timeout in minutes (None/"" clears to default)."""
+    if raw is None or raw == "":
+        return None, None
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        return None, f"Timeout must be an integer between {MIN_TIMEOUT_MINUTES} and {MAX_TIMEOUT_MINUTES} minutes"
+    if raw < MIN_TIMEOUT_MINUTES or raw > MAX_TIMEOUT_MINUTES:
+        return None, f"Timeout must be between {MIN_TIMEOUT_MINUTES} and {MAX_TIMEOUT_MINUTES} minutes"
+    return raw, None
+
+
+def _read_agent_id(raw: object) -> tuple[str, Optional[str]]:
+    if raw is None or raw == "":
+        return "", None
+    if not isinstance(raw, str):
+        return "", "agentId must be text"
+    aid = raw.strip()
+    if not aid:
+        return "", None
+    if not get_agent(aid):
+        return "", f'Unknown agent "{aid}"'
+    return ("" if aid == DEFAULT_AGENT else aid), None
 
 
 def _free_slug(desired: str, except_id: Optional[str] = None) -> str:
@@ -178,7 +212,10 @@ def routines_routes(app: App) -> None:
     @app.get("/api/routines")
     def routines_get(req):
         rows = _rows(get_db().execute("SELECT * FROM routines ORDER BY created_at ASC"))
-        return {"routines": [_to_api(row) for row in rows]}
+        return {
+            "routines": [_to_api(row) for row in rows],
+            "defaultTimeoutMinutes": default_timeout_minutes(),
+        }
 
     @app.post("/api/routines")
     def routines_post(req):
@@ -191,6 +228,14 @@ def routines_routes(app: App) -> None:
         timing = _read_timing(body.get("schedule"), body.get("runAt"))
         if isinstance(timing, str):
             return error_response(400, timing)
+
+        agent_id, agent_err = _read_agent_id(body.get("agentId"))
+        if agent_err:
+            return error_response(400, agent_err)
+
+        timeout_min, timeout_err = _read_timeout(body.get("timeoutMinutes"))
+        if timeout_err:
+            return error_response(400, timeout_err)
 
         routine_id = nanoid(10)
         slug = _free_slug(body["slug"] if isinstance(body.get("slug"), str) and body["slug"] else name)
@@ -206,8 +251,8 @@ def routines_routes(app: App) -> None:
         get_db().execute(
             "INSERT INTO routines "
             "(id, slug, name, schedule, run_at, instructions, fresh_session, next_run, "
-            " report_channel, report_target) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " report_channel, report_target, agent_id, timeout_minutes) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 routine_id,
                 slug,
@@ -219,6 +264,8 @@ def routines_routes(app: App) -> None:
                 next_fire,
                 report["channel"],
                 report["target"],
+                agent_id,
+                timeout_min,
             ),
         )
         return _to_api(row_by_id(routine_id))
@@ -279,6 +326,18 @@ def routines_routes(app: App) -> None:
         if isinstance(body.get("freshSession"), bool):
             sets.append("fresh_session = ?")
             values.append(1 if body["freshSession"] else 0)
+        if "agentId" in body:
+            agent_id, agent_err = _read_agent_id(body.get("agentId"))
+            if agent_err:
+                return error_response(400, agent_err)
+            sets.append("agent_id = ?")
+            values.append(agent_id)
+        if "timeoutMinutes" in body:
+            timeout_min, timeout_err = _read_timeout(body.get("timeoutMinutes"))
+            if timeout_err:
+                return error_response(400, timeout_err)
+            sets.append("timeout_minutes = ?")
+            values.append(timeout_min)
 
         if sets:
             sets.append("updated_at = datetime('now')")

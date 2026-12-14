@@ -13,7 +13,7 @@ import {
   LuTrash2,
   LuTriangleAlert,
 } from "react-icons/lu";
-import { api, type BrokenChannelPackage, type Channel, type ChannelKind } from "../api";
+import { api, type Agent, type BrokenChannelPackage, type Channel, type ChannelKind } from "../api";
 import { ConfirmDialog } from "./Modal";
 
 const inputCls =
@@ -39,6 +39,7 @@ export function ChannelsPanel({ onError }: { onError: (e: string) => void }) {
   const [channels, setChannels] = useState<Channel[]>([]);
   const [kinds, setKinds] = useState<ChannelKind[]>([]);
   const [broken, setBroken] = useState<BrokenChannelPackage[]>([]);
+  const [agents, setAgents] = useState<Agent[]>([]);
   const [home, setHome] = useState("");
   const [spec, setSpec] = useState("");
   const [installing, setInstalling] = useState(false);
@@ -63,6 +64,10 @@ export function ChannelsPanel({ onError }: { onError: (e: string) => void }) {
 
   useEffect(() => {
     load();
+    api
+      .agents()
+      .then((r) => setAgents(r.agents))
+      .catch(() => {});
     // Channels start, fail and log on their own schedule, so the page follows.
     const t = setInterval(load, 4000);
     return () => clearInterval(t);
@@ -98,6 +103,7 @@ export function ChannelsPanel({ onError }: { onError: (e: string) => void }) {
       <ChannelDetail
         channel={open}
         kind={kindOf(open.kind)}
+        agents={agents}
         onBack={() => setOpenId(null)}
         onError={onError}
         onChanged={load}
@@ -386,12 +392,14 @@ function ChannelRow({
 function ChannelDetail({
   channel: ch,
   kind,
+  agents,
   onBack,
   onError,
   onChanged,
 }: {
   channel: Channel;
   kind?: ChannelKind;
+  agents: Agent[];
   onBack: () => void;
   onError: (e: string) => void;
   onChanged: () => Promise<void>;
@@ -402,6 +410,7 @@ function ChannelDetail({
   const [slug, setSlug] = useState(ch.slug);
   const [relayProgress, setRelayProgress] = useState(ch.relayProgress);
   const [relayTools, setRelayTools] = useState(ch.relayTools);
+  const [agentId, setAgentId] = useState(ch.agentId || "home");
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
   const [confirmingRemove, setConfirmingRemove] = useState(false);
@@ -413,6 +422,7 @@ function ChannelDetail({
     setSlug(ch.slug);
     setRelayProgress(ch.relayProgress);
     setRelayTools(ch.relayTools);
+    setAgentId(ch.agentId || "home");
   }, [ch.id, ch.updated_at]);
 
   const dirty =
@@ -420,6 +430,7 @@ function ChannelDetail({
     slug !== ch.slug ||
     relayProgress !== ch.relayProgress ||
     relayTools !== ch.relayTools ||
+    agentId !== (ch.agentId || "home") ||
     instructions !== (ch.instructions ?? "") ||
     kind?.fields.some((f) => (values[f.key] ?? "") !== (ch.config[f.key] ?? ""));
 
@@ -444,6 +455,7 @@ function ChannelDetail({
         instructions,
         relayProgress,
         relayTools,
+        agentId,
       });
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);
@@ -522,6 +534,27 @@ function ChannelDetail({
             ? `${ch.sessionCount} conversation${ch.sessionCount === 1 ? "" : "s"} keyed to "${ch.slug}".`
             : "No conversations yet."}
         </p>
+
+        {agents.length > 1 && (
+          <label className="mt-3 block">
+            <span className="mb-1 block text-xs text-fg-subtle">Agent</span>
+            <select
+              value={agentId}
+              onChange={(e) => setAgentId(e.target.value)}
+              className={inputCls}
+            >
+              {agents.map((a) => (
+                <option key={a.id} value={a.id} className="bg-surface text-fg">
+                  {a.name}
+                </option>
+              ))}
+            </select>
+            <p className="mt-1 text-[11px] text-fg-faint">
+              New conversations arriving on this channel run in this agent&apos;s home with its
+              identity and memory.
+            </p>
+          </label>
+        )}
       </section>
 
       <section className="mb-6">

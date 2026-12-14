@@ -1,9 +1,7 @@
 """The agent's home directory setup — port of agent-setup.ts.
 
-These three files are handed to pi as context files when a session starts.
-Nothing is generated from them: the SDK takes an explicit list, which puts
-MEMORY.md genuinely in context rather than relying on the agent to go and
-read it.
+SOUL.md, PrimaryUser.md, and MEMORY.md define an agent's identity, user context,
+and persistent memory; WATCH.md lists what its autonomous heartbeat watches for.
 """
 
 from __future__ import annotations
@@ -14,49 +12,69 @@ from typing import Optional
 from .agent import agent_home
 
 AGENT_FILES = ("SOUL.md", "PrimaryUser.md", "MEMORY.md")
+EDITABLE_FILES = ("SOUL.md", "PrimaryUser.md", "MEMORY.md", "WATCH.md")
 
 
-def _file_path(name: str) -> str:
-    return os.path.join(agent_home(), name)
+def _resolve_home(home: Optional[str] = None) -> str:
+    directory = os.path.abspath(home) if home else agent_home()
+    os.makedirs(directory, exist_ok=True)
+    return directory
 
 
-def is_initialised() -> bool:
-    return all(os.path.exists(_file_path(f)) for f in AGENT_FILES)
+def _file_path(name: str, home: Optional[str] = None) -> str:
+    return os.path.join(_resolve_home(home), name)
 
 
-def read_agent_file(name: str) -> str:
+def is_initialised(home: Optional[str] = None) -> bool:
+    directory = _resolve_home(home)
+    return all(os.path.exists(os.path.join(directory, f)) for f in AGENT_FILES)
+
+
+def read_agent_file(name: str, home: Optional[str] = None) -> str:
     try:
-        with open(_file_path(name), encoding="utf-8") as f:
+        with open(_file_path(name, home), encoding="utf-8") as f:
             return f.read()
     except OSError:
         return ""
 
 
-def agent_file_status() -> dict:
+def agent_file_status(home: Optional[str] = None) -> dict:
+    directory = _resolve_home(home)
     return {
-        "home": agent_home(),
-        "initialised": is_initialised(),
+        "home": directory,
+        "initialised": is_initialised(directory),
         "files": [
-            {"name": name, "exists": os.path.exists(_file_path(name)), "content": read_agent_file(name)}
-            for name in AGENT_FILES
+            {
+                "name": name,
+                "exists": os.path.exists(os.path.join(directory, name)),
+                "content": read_agent_file(name, directory),
+            }
+            for name in EDITABLE_FILES
         ],
     }
 
 
-def write_agent_file(name: str, content: str) -> None:
-    if name not in AGENT_FILES:
+def write_agent_file(name: str, content: str, home: Optional[str] = None) -> None:
+    if name not in EDITABLE_FILES:
         raise ValueError(f'"{name}" is not one of the agent\'s files')
-    with open(_file_path(name), "w", encoding="utf-8") as f:
+    directory = _resolve_home(home)
+    path = os.path.join(directory, name)
+    if name == "WATCH.md" and not content.strip():
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+        return
+    with open(path, "w", encoding="utf-8") as f:
         f.write(content if content.endswith("\n") else f"{content}\n")
 
 
-def run_wizard(input_: dict) -> None:
-    """Write the three files from the wizard's answers.
+def run_wizard(input_: dict, home: Optional[str] = None) -> None:
+    """Write the three core files from the wizard's answers.
 
-    The templates are opinionated on purpose: an empty SOUL.md produces a
-    characterless agent, and someone setting this up for the first time has no
-    reason to know what belongs in one.
+    Never overwrites an existing MEMORY.md.
     """
+    directory = _resolve_home(home)
     name = (input_.get("agentName") or "").strip() or "the agent"
     vibe = (input_.get("vibe") or "").strip()
     principles = (input_.get("principles") or "").strip()
@@ -64,9 +82,6 @@ def run_wizard(input_: dict) -> None:
     user_about = (input_.get("userAbout") or "").strip()
     user_prefers = (input_.get("userPrefers") or "").strip()
 
-    # Every file opens by saying what it is and what to do with it. Content on
-    # its own is ambiguous — handed the same words with no instruction, the model
-    # read SOUL.md as notes about a third party and answered as itself.
     default_principles = "\n".join([
         "- Answer the question. No preamble, no restating what was asked.",
         "- Have a view. If something is a bad idea, say so and say why.",
@@ -145,12 +160,11 @@ _How things should be done, learned from being corrected._
 _Names, systems, how things are set up. True and not obvious._
 """
 
-    with open(_file_path("SOUL.md"), "w", encoding="utf-8") as f:
+    with open(os.path.join(directory, "SOUL.md"), "w", encoding="utf-8") as f:
         f.write(soul)
-    with open(_file_path("PrimaryUser.md"), "w", encoding="utf-8") as f:
+    with open(os.path.join(directory, "PrimaryUser.md"), "w", encoding="utf-8") as f:
         f.write(user)
-    # Never clobber a memory that already exists — it is the one file here that
-    # cannot be reconstructed.
-    if not os.path.exists(_file_path("MEMORY.md")):
-        with open(_file_path("MEMORY.md"), "w", encoding="utf-8") as f:
+    memory_path = os.path.join(directory, "MEMORY.md")
+    if not os.path.exists(memory_path):
+        with open(memory_path, "w", encoding="utf-8") as f:
             f.write(memory)

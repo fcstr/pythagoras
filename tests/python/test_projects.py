@@ -11,16 +11,9 @@ import threading
 import unittest
 from unittest import mock
 
-# Ensure isolated temp dirs if this file is run standalone.
-_OWN_TMP: str | None = None
-if "DATA_DIR" not in os.environ:
-    _OWN_TMP = tempfile.mkdtemp(prefix="pythagoras-projects-test-")
-    os.environ["DATA_DIR"] = os.path.join(_OWN_TMP, "data")
-    os.environ["WORKSPACE_ROOT"] = os.path.join(_OWN_TMP, "workspaces")
-    os.environ["AGENT_HOME"] = os.path.join(_OWN_TMP, "agent-home")
-    os.environ["SESSION_DIR"] = os.path.join(_OWN_TMP, "sessions")
-    os.environ["PORTAL_PASSWORD"] = "test-secret-pass"
-    os.environ["PORTAL_SECRET"] = "test-signing-key-1234567890"
+from _test_env import ensure_test_env
+
+ensure_test_env()
 
 import pythagoras.app as app_mod  # noqa: E402
 from pythagoras.agent import agent_home  # noqa: E402
@@ -199,8 +192,6 @@ class ProjectsApiTestCase(unittest.TestCase):
     def tearDownClass(cls) -> None:
         cls.server.shutdown()
         cls.server.server_close()
-        if _OWN_TMP:
-            shutil.rmtree(_OWN_TMP, ignore_errors=True)
 
     def _request(
         self,

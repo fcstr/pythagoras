@@ -12,9 +12,19 @@ const inputCls =
  * are who it is and who it is talking to. Everything else has a sensible
  * starting point, and the files are editable afterwards.
  */
-export function AgentSetup({ home, onDone }: { home: string; onDone: (s: Setup) => void }) {
+export function AgentSetup({
+  home,
+  agentId,
+  initialName = "",
+  onDone,
+}: {
+  home: string;
+  agentId?: string;
+  initialName?: string;
+  onDone: (s: Setup) => void;
+}) {
   const [step, setStep] = useState<0 | 1>(0);
-  const [agentName, setAgentName] = useState("");
+  const [agentName, setAgentName] = useState(initialName);
   const [vibe, setVibe] = useState("");
   const [userName, setUserName] = useState("");
   const [userAbout, setUserAbout] = useState("");
@@ -27,7 +37,10 @@ export function AgentSetup({ home, onDone }: { home: string; onDone: (s: Setup) 
     setError(null);
     try {
       onDone(
-        await api.runAgentWizard({ agentName, vibe, userName, userAbout, userPrefers })
+        await api.runAgentWizard(
+          { agentName, vibe, userName, userAbout, userPrefers },
+          agentId,
+        )
       );
     } catch (e) {
       setError((e as Error).message);

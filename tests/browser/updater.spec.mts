@@ -33,8 +33,9 @@ test("updates panel checks tags, saves policy, recovers from error, and reloads 
   await page.route("**/api/sessions", (r) => r.fulfill({ json: { sessions: [], executor: "host" } }));
   await page.route("**/api/workspaces", (r) => r.fulfill({ json: { workspaces: [] } }));
   await page.route("**/api/projects*", (r) =>
-    r.fulfill({ json: { root: "/workspaces", home: "/data/agent-home", projects: [] } }),
+    r.fulfill({ json: { root: "/workspaces", home: "/data/agent-home", agents: [], projects: [] } }),
   );
+  await page.route("**/api/agents", (r) => r.fulfill({ json: { agents: [] } }));
   await page.route("**/api/browser", (r) => r.fulfill({ json: { running: false, sessions: [], routines: [] } }));
   await page.route("**/api/extensions", (r) => r.fulfill({ json: { extensions: [], settingsPath: "/tmp/settings.json" } }));
 

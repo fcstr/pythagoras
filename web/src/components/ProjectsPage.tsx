@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { LuFileText, LuFolderGit2, LuFolderKanban, LuPlus, LuTrash2 } from "react-icons/lu";
 import { api, type Project, type ProjectContents, type Session } from "../api";
 import { bytesLabel, slugify } from "../projects";
+import type { PlaceAgent } from "../session-folders";
 import { when } from "../time";
 import { ConfirmDialog, Modal } from "./Modal";
 
@@ -14,14 +15,16 @@ import { ConfirmDialog, Modal } from "./Modal";
  */
 export function ProjectsPage({
   sessions,
+  agents = [],
   onOpenChat,
   onNewChat,
   onChanged,
 }: {
   sessions: Session[];
+  agents?: readonly PlaceAgent[];
   onOpenChat: (id: string) => void;
-  /** Starts a chat in the folder and opens it. */
-  onNewChat: (workspace: string) => Promise<void>;
+  /** Starts a chat in the folder (optionally as a specific agent) and opens it. */
+  onNewChat: (workspace: string, agentId?: string) => Promise<void>;
   /** After something the chat list depends on changed, such as a project's chats going. */
   onChanged: () => void;
 }) {
@@ -30,10 +33,15 @@ export function ProjectsPage({
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<Project | null>(null);
+  const [selectedAgentId, setSelectedAgentId] = useState<string>(agents[0]?.id ?? "home");
   const [pendingDelete, setPendingDelete] = useState<{
     project: Project;
     contents: ProjectContents;
   } | null>(null);
+
+  const activeAgentId = agents.some((a) => a.id === selectedAgentId)
+    ? selectedAgentId
+    : (agents[0]?.id ?? "home");
 
   const load = useCallback(() => {
     api
@@ -69,7 +77,7 @@ export function ProjectsPage({
     attempt(async () => {
       const latest = latestChat(p);
       if (latest) onOpenChat(latest.id);
-      else await onNewChat(p.path);
+      else await onNewChat(p.path, agents.length > 1 ? activeAgentId : undefined);
     });
 
   const requestDelete = (p: Project) =>
@@ -115,13 +123,30 @@ export function ProjectsPage({
                   agent — saved as its AGENTS.md — for work that should stay together.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setCreating(true)}
-                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-accent/12 px-3 py-1.5 text-sm text-accent ring-1 ring-inset ring-accent/25 hover:bg-accent/20"
-              >
-                <LuPlus className="h-4 w-4" /> New project
-              </button>
+              <div className="flex shrink-0 items-center gap-2">
+                {agents.length > 1 && (
+                  <select
+                    aria-label="Agent for new project chats"
+                    title="Agent for new project chats"
+                    value={activeAgentId}
+                    onChange={(e) => setSelectedAgentId(e.target.value)}
+                    className="rounded-lg border border-line bg-raised/60 px-2.5 py-1.5 text-xs text-fg-muted outline-none focus:border-accent/60"
+                  >
+                    {agents.map((a) => (
+                      <option key={a.id} value={a.id} className="bg-surface text-fg">
+                        {a.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setCreating(true)}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-accent/12 px-3 py-1.5 text-sm text-accent ring-1 ring-inset ring-accent/25 hover:bg-accent/20"
+                >
+                  <LuPlus className="h-4 w-4" /> New project
+                </button>
+              </div>
             </div>
           </header>
 
@@ -174,7 +199,9 @@ export function ProjectsPage({
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        void attempt(() => onNewChat(p.path));
+                        void attempt(() =>
+                          onNewChat(p.path, agents.length > 1 ? activeAgentId : undefined),
+                        );
                       }}
                       className="rounded p-1.5 text-fg-subtle hover:text-accent"
                       title="New chat here"
@@ -224,7 +251,7 @@ export function ProjectsPage({
             onChanged();
             load();
             try {
-              await onNewChat(project.path);
+              await onNewChat(project.path, agents.length > 1 ? activeAgentId : undefined);
             } catch (e) {
               setError(
                 `"${project.name}" was created, but its chat did not open: ${(e as Error).message}`,

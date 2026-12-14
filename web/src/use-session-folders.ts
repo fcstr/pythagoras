@@ -142,20 +142,33 @@ export function useOpenFolders(
 
 function knownPlaces(): Places | undefined {
   try {
-    const p = JSON.parse(storage.get("knownPlaces") ?? "") as { home?: unknown; projects?: unknown };
+    const p = JSON.parse(storage.get("knownPlaces") ?? "") as {
+      home?: unknown;
+      agents?: unknown;
+      projects?: unknown;
+    };
     if (typeof p?.home !== "string" || !Array.isArray(p.projects)) return undefined;
     const projects = p.projects.filter(
       (x): x is { name: string; path: string } =>
         typeof x?.name === "string" && typeof x?.path === "string" && x.path !== "",
     );
-    return { home: p.home, projects };
+    const agents = Array.isArray(p.agents)
+      ? p.agents.filter(
+          (a): a is { id: string; name: string; home: string; first: boolean } =>
+            typeof a?.id === "string" &&
+            typeof a?.name === "string" &&
+            typeof a?.home === "string" &&
+            a.home !== "",
+        )
+      : undefined;
+    return { home: p.home, agents, projects };
   } catch {
     return undefined;
   }
 }
 
 /**
- * Where Home is and what projects exist, for grouping chats by folder.
+ * Where Home is, which agents exist, and what projects exist, for grouping chats by folder.
  */
 export function usePlaces(sessions: readonly { id: string; workspace: string }[], ready = true) {
   const [places, setPlaces] = useState<Places | null | undefined>(knownPlaces);
@@ -167,6 +180,14 @@ export function usePlaces(sessions: readonly { id: string; workspace: string }[]
         if (n !== asked.current) return;
         const now: Places = {
           home: typeof r.home === "string" ? r.home : "",
+          agents: Array.isArray(r.agents)
+            ? r.agents.map((a) => ({
+                id: a.id,
+                name: a.name,
+                home: a.home,
+                first: Boolean(a.first),
+              }))
+            : undefined,
           projects: (Array.isArray(r.projects) ? r.projects : []).map((p) => ({
             name: p.name,
             path: p.path,

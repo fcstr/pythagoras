@@ -15,6 +15,8 @@ from typing import Any, Optional
 
 from . import agent_setup
 from .agent import agent_home, resolve_channel_session
+from .agents import DEFAULT_AGENT, agent_of, default_agent, get_agent
+from .api_agents import agents_routes, internal_agent_routes
 from .api_browser import browser_routes, pin_connection
 from .api_channels import channels_routes
 from .api_extensions import extensions_routes
@@ -57,6 +59,7 @@ from .db import (
     update_session,
 )
 from .executors import EXECUTOR_KIND
+from .heartbeat import heartbeat
 from .httpd import App, Response, error_response, json_response, set_cookie_header
 from .live_events import nanoid
 from .llama_progress import start_llama_proxy
@@ -132,6 +135,8 @@ def build_app(web_dist: Optional[str] = None) -> App:
                 partitioned=https,
             ),
         })
+
+    internal_agent_routes(app)
 
     app.use("/api", require_auth)
 
@@ -343,27 +348,42 @@ def build_app(web_dist: Optional[str] = None) -> App:
     def sessions_post(req):
         body = req.json or {}
         workspace = body.get("workspace")
+        raw_agent_id = body.get("agentId")
+        chosen_agent = None
+        if raw_agent_id is not None:
+            if not isinstance(raw_agent_id, str) or not raw_agent_id.strip():
+                return error_response(400, "agentId must be a string")
+            chosen_agent = get_agent(raw_agent_id.strip())
+            if not chosen_agent:
+                return error_response(400, f'Unknown agent "{raw_agent_id.strip()}"')
+
         if workspace is not None and (not isinstance(workspace, str) or not workspace.strip()):
             return error_response(400, "workspace must be a path")
-        # Without one, a chat starts in Home: the agent's own directory, where its
-        # SOUL.md, PrimaryUser.md and MEMORY.md live.
-        home = agent_home()
-        resolved = home if workspace is None else os.path.abspath(workspace)
-        # Keep pi inside the mounted workspace area — no escaping to the rest
-        # of the FS. Home is the one place outside it a chat may start.
-        if resolved != home and not is_within(WORKSPACE_ROOT, resolved):
+
+        # Without a workspace, a chat starts in the chosen agent's Home (or default Home).
+        default_home = chosen_agent["home"] if chosen_agent else agent_home()
+        resolved = default_home if workspace is None else os.path.abspath(workspace)
+
+        # Keep pi inside WORKSPACE_ROOT or one of the registered agents' home directories.
+        ws_agent = agent_of(resolved)
+        if not ws_agent and not is_within(WORKSPACE_ROOT, resolved):
             return error_response(400, "workspace must be inside the workspace root")
         if not os.path.exists(resolved):
             return error_response(400, "workspace does not exist")
-        # The string check above passes symlinks inside WORKSPACE_ROOT that point
-        # elsewhere; verify where the path actually resolves too.
-        if resolved != home:
+        # Verify realpath when inside WORKSPACE_ROOT so symlinks cannot escape.
+        if not ws_agent:
             real = os.path.realpath(resolved)
             real_root = os.path.realpath(WORKSPACE_ROOT)
             if not is_within(real_root, real):
                 return error_response(400, "workspace must be inside the workspace root")
             if not os.path.isdir(real):
                 return error_response(400, "workspace must be a directory")
+
+        session_agent_id = (
+            chosen_agent["id"]
+            if chosen_agent
+            else (ws_agent["id"] if ws_agent else default_agent()["id"])
+        )
 
         id_ = nanoid(12)
         title = body.get("title")
@@ -376,6 +396,7 @@ def build_app(web_dist: Optional[str] = None) -> App:
             "executor": EXECUTOR_KIND,
             # Only a chat that was not given a name is named later.
             "auto_title": 0 if explicit_title else 1,
+            "agent_id": session_agent_id,
         })
         return to_api(get_session(id_))
 
@@ -816,6 +837,7 @@ def build_app(web_dist: Optional[str] = None) -> App:
 
     people_routes(app)
     packages_routes(app)
+    agents_routes(app)
     projects_routes(app, lambda: WORKSPACE_ROOT)
     extensions_routes(app)
     channels_routes(app)
@@ -895,6 +917,7 @@ def run() -> None:
     # Schedules resume with the server; a routine due while it was down does
     # not fire retroactively, it simply waits for its next slot.
     routine_supervisor.start()
+    heartbeat.start()
 
     def _start_channels() -> None:
         try:
@@ -919,6 +942,7 @@ def run() -> None:
     def _request_live_restart() -> None:
         restart_requested["flag"] = True
         updater.stop()
+        heartbeat.stop()
         routine_supervisor.stop()
         channel_supervisor.shutdown()
         sessions.shutdown()
@@ -932,6 +956,7 @@ def run() -> None:
         msg = "disconnecting from runner (sessions stay alive)" if sessions.runner_connected else "stopping running sessions"
         print(f"{_signal.Signals(signum).name} received — {msg}")
         updater.stop()
+        heartbeat.stop()
         routine_supervisor.stop()
         channel_supervisor.shutdown()
         sessions.shutdown()

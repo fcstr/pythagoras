@@ -13,14 +13,9 @@ import time
 import unittest
 from unittest import mock
 
-# Ensure isolated DATA_DIR if this file is run standalone.
-_OWN_TMP: str | None = None
-if "DATA_DIR" not in os.environ:
-    _OWN_TMP = tempfile.mkdtemp(prefix="pythagoras-runner-test-")
-    os.environ["DATA_DIR"] = os.path.join(_OWN_TMP, "data")
-    os.environ["WORKSPACE_ROOT"] = os.path.join(_OWN_TMP, "workspaces")
-    os.environ["PORTAL_PASSWORD"] = "test-secret-pass"
-    os.environ["PORTAL_SECRET"] = "test-signing-key-1234567890"
+from _test_env import ensure_test_env
+
+ensure_test_env()
 
 from pythagoras.api_updater import updater_routes  # noqa: E402
 from pythagoras.db import create_session, events_since, get_session  # noqa: E402
