@@ -13,6 +13,7 @@ import {
   LuFileText,
   LuGitFork,
   LuGlobe,
+  LuKanban,
   LuSquare,
   LuSquareTerminal,
 } from "react-icons/lu";
@@ -30,6 +31,7 @@ import { activity, buildTranscript, type Activity } from "../transcript";
 import { HAS_MERMAID, loadMermaidPlugin } from "../mermaid";
 import { useResolvedTheme } from "../theme";
 import { ComposerBar } from "./ComposerBar";
+import { KanbanPanel } from "./KanbanPanel";
 import { QuestionCard } from "./QuestionCard";
 import { SubagentsPanel } from "./SubagentsPanel";
 import { TerminalPanel } from "./TerminalPanel";
@@ -105,6 +107,7 @@ export function Chat({
   onAbort,
   onClientCommand,
   onOpenSession,
+  onOpenBoard,
   hasEarlier,
   loadingEarlier,
   onLoadEarlier,
@@ -124,6 +127,7 @@ export function Chat({
   /** Builtins the portal itself services — /settings, /new, /name. */
   onClientCommand: (name: string, args: string) => void | Promise<void>;
   onOpenSession?: (id: string) => void;
+  onOpenBoard?: (boardId?: string) => void;
 }) {
   const [input, setInput] = useState("");
   const [voiceMode, setVoiceMode] = useState(false);
@@ -138,6 +142,8 @@ export function Chat({
   const [watching, setWatching] = useState(false);
   const [terminal, setTerminal] = useState(false);
   const [subagentsOpen, setSubagentsOpen] = useState(false);
+  const [kanbanOpen, setKanbanOpen] = useState(false);
+  const [kanbanRequestedBoardId, setKanbanRequestedBoardId] = useState<string | null>(null);
   const [subagentItems, setSubagentItems] = useState<SubagentItem[]>([]);
   const [subagentPool, setSubagentPool] = useState<SubagentPool>({
     running: 0,
@@ -208,6 +214,14 @@ export function Chat({
   useEffect(() => {
     if (subagentEventSeq) loadSubagents();
   }, [subagentEventSeq, loadSubagents]);
+
+  // Trigger Kanban side panel refresh immediately on any kanban_update SSE event.
+  const kanbanEventSeq = useMemo(() => {
+    for (let i = events.length - 1; i >= 0; i--) {
+      if (events[i].type === "kanban_update") return events[i].seq;
+    }
+    return 0;
+  }, [events]);
 
   const activeSubagents = useMemo(
     () => subagentItems.filter((s) => s.status === "running" || s.status === "queued"),
@@ -442,6 +456,19 @@ export function Chat({
             </button>
           )}
           <button
+            type="button"
+            onClick={() => setKanbanOpen((v) => !v)}
+            title={kanbanOpen ? "Hide Kanban board panel" : "Show Kanban board panel"}
+            aria-expanded={kanbanOpen}
+            className={`rounded-lg border px-2 py-1 text-xs transition ${
+              kanbanOpen
+                ? "border-accent/40 bg-accent/10 text-accent"
+                : "border-line text-fg-muted hover:bg-fg/5 hover:text-fg"
+            }`}
+          >
+            <LuKanban className="h-3.5 w-3.5" />
+          </button>
+          <button
             onClick={() => setTerminal((v) => !v)}
             title={terminal ? "Hide the terminal" : "Open a shell in this workspace"}
             className={`rounded-lg border px-2 py-1 text-xs transition ${
@@ -572,6 +599,39 @@ export function Chat({
                 : item.status === "running"
                   ? "text-accent"
                   : "text-fg-faint";
+            if (item.status === "done" && item.name.startsWith("kanban_") && item.details?.did) {
+              const summary = formatKanbanCallSummary(item.details);
+              const boardId = item.details.board?.id as string | undefined;
+              const boardName = item.details.board?.name as string | undefined;
+              const cardId = item.details.card?.id as string | undefined;
+              return (
+                <div
+                  key={item.id}
+                  className="flex flex-wrap items-center gap-2 rounded-xl border border-line bg-surface/70 px-3 py-1.5 text-xs text-fg-muted"
+                >
+                  <LuKanban className="h-3.5 w-3.5 shrink-0 text-accent" />
+                  <span className="font-medium text-fg">{summary}</span>
+                  {boardName && (
+                    <span className="rounded bg-fg/8 px-1.5 py-0.5 text-[10px] text-fg-subtle">
+                      {boardName}
+                    </span>
+                  )}
+                  {cardId && (
+                    <span className="font-mono text-[10px] text-fg-faint">{cardId}</span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (boardId) setKanbanRequestedBoardId(boardId);
+                      setKanbanOpen(true);
+                    }}
+                    className="ml-auto rounded-md border border-line px-2 py-0.5 text-[11px] text-accent transition hover:border-accent/40 hover:bg-accent/10"
+                  >
+                    Open board
+                  </button>
+                </div>
+              );
+            }
             return (
               <div
                 key={item.id}
@@ -711,7 +771,7 @@ export function Chat({
       {/* Beside the conversation rather than above it: the page changing while
           the agent explains what it is doing is the thing worth seeing, and a
           strip across the top pushed the transcript out of view to show it. */}
-      {(watching || terminal || subagentsOpen) && (
+      {(watching || terminal || subagentsOpen || kanbanOpen) && (
         <>
           <div
             onPointerDown={dragWidth}
@@ -726,7 +786,7 @@ export function Chat({
             {watching && (
               <div
                 className="flex min-h-0 flex-col bg-black"
-                style={{ flex: terminal || subagentsOpen ? `${split} 1 0%` : "1 1 0%" }}
+                style={{ flex: terminal || subagentsOpen || kanbanOpen ? `${split} 1 0%` : "1 1 0%" }}
               >
                 <div className="flex items-center gap-2 border-b border-line bg-surface px-3 py-1.5">
                   <span className="text-[11px] text-fg-subtle">Browser</span>
@@ -753,7 +813,7 @@ export function Chat({
               </div>
             )}
 
-            {watching && (terminal || subagentsOpen) && (
+            {watching && (terminal || subagentsOpen || kanbanOpen) && (
               <div
                 onPointerDown={dragSplit}
                 title="Drag to resize"
@@ -764,7 +824,7 @@ export function Chat({
             {terminal && (
               <div
                 className="flex min-h-0 flex-col"
-                style={{ flex: watching || subagentsOpen ? `${1 - split} 1 0%` : "1 1 0%" }}
+                style={{ flex: watching || subagentsOpen || kanbanOpen ? `${1 - split} 1 0%` : "1 1 0%" }}
               >
                 <div className="flex items-center gap-2 border-b border-line bg-surface px-3 py-1.5">
                   <span className="text-[11px] text-fg-subtle">Terminal</span>
@@ -785,7 +845,7 @@ export function Chat({
               </div>
             )}
 
-            {terminal && subagentsOpen && <div className="h-px shrink-0 bg-line" />}
+            {terminal && (subagentsOpen || kanbanOpen) && <div className="h-px shrink-0 bg-line" />}
 
             {subagentsOpen && isTopLevel && (
               <div className="flex min-h-0 flex-1 flex-col">
@@ -797,6 +857,23 @@ export function Chat({
                   onOpenChat={(id) => onOpenSession?.(id)}
                   onRefresh={loadSubagents}
                   onClose={() => setSubagentsOpen(false)}
+                />
+              </div>
+            )}
+
+            {subagentsOpen && isTopLevel && kanbanOpen && <div className="h-px shrink-0 bg-line" />}
+
+            {kanbanOpen && (
+              <div className="flex min-h-0 flex-1 flex-col">
+                <KanbanPanel
+                  sessionId={session.id}
+                  workspace={session.workspace}
+                  agents={agents}
+                  requestedBoardId={kanbanRequestedBoardId}
+                  refreshSignal={kanbanEventSeq}
+                  onOpenSession={(id) => onOpenSession?.(id)}
+                  onOpenFullBoard={onOpenBoard}
+                  onClose={() => setKanbanOpen(false)}
                 />
               </div>
             )}
@@ -856,3 +933,32 @@ const formatElapsed = (s: number) =>
   s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`;
 
 const tokens = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+
+function formatKanbanCallSummary(details: Record<string, any>): string {
+  const did = details.did as string | undefined;
+  const title = details.card?.title ? `"${details.card.title}"` : "card";
+  switch (did) {
+    case "listed": {
+      const n = Number(details.boards ?? 0);
+      return `Listed ${n} kanban board${n === 1 ? "" : "s"}`;
+    }
+    case "read":
+      return "Read kanban board";
+    case "created-board":
+      return `Created board "${details.board?.name ?? ""}"`;
+    case "added-column":
+      return `Added column "${details.column ?? ""}"`;
+    case "added-card":
+      return `Added ${title}${details.card?.column ? ` to ${details.card.column}` : ""}`;
+    case "updated-card":
+      return `Updated ${title}${Array.isArray(details.fields) && details.fields.length ? ` (${details.fields.join(", ")})` : ""}`;
+    case "moved-card":
+      return details.from && details.column && details.from !== details.column
+        ? `Moved ${title} from ${details.from} to ${details.column}`
+        : `Reordered ${title}${details.column ? ` in ${details.column}` : ""}`;
+    case "archived-card":
+      return `Archived ${title}`;
+    default:
+      return "Updated kanban board";
+  }
+}

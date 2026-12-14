@@ -94,6 +94,16 @@ def has_real_openrouter_key(env: Optional[dict] = None) -> bool:
 _PI_EXTENSIONS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pi_extensions")
 _PRIMARY_CONTEXT_FILES = ("SOUL.md", "PrimaryUser.md", "MEMORY.md")
 _SHARED_CONTEXT_FILES = ("SOUL.md", "TEAM.md")
+_KANBAN_TOOL_SET = frozenset({
+    "kanban_boards",
+    "kanban_board",
+    "kanban_create_board",
+    "kanban_add_column",
+    "kanban_add_card",
+    "kanban_update_card",
+    "kanban_move_card",
+    "kanban_archive_card",
+})
 
 
 def agent_context_files(agent_home_dir: Optional[str], role: Optional[str] = None) -> list[str]:
@@ -143,6 +153,10 @@ def _pi_args(opts: dict, session_dir: str, *, host: bool = True) -> list[str]:
                     args.extend(["-e", ext])
             if opts.get("chatHistoryEnabled") and "chat_history" not in excluded_set:
                 ext = os.path.join(_PI_EXTENSIONS_DIR, "chat-history.mjs")
+                if os.path.isfile(ext):
+                    args.extend(["-e", ext])
+            if opts.get("kanbanEnabled") and not (_KANBAN_TOOL_SET <= excluded_set):
+                ext = os.path.join(_PI_EXTENSIONS_DIR, "kanban.mjs")
                 if os.path.isfile(ext):
                     args.extend(["-e", ext])
     return args
@@ -217,6 +231,9 @@ def _pi_env(opts: Optional[dict] = None) -> dict:
             env["PYTHAGORAS_SUBAGENT_MODE"] = str(opts["subagentMode"])
         if opts.get("subagentMaxParallel"):
             env["PYTHAGORAS_SUBAGENT_MAX_PARALLEL"] = str(opts["subagentMaxParallel"])
+        excluded = [str(t).strip() for t in (opts.get("excludeTools") or []) if str(t).strip()]
+        if excluded:
+            env["PYTHAGORAS_EXCLUDE_TOOLS"] = ",".join(excluded)
     return env
 
 

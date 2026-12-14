@@ -25,6 +25,14 @@ KNOWN_TOOLS: tuple[dict[str, str], ...] = (
     {"name": "subagents", "group": "Swarm", "description": "List/stop subagents and discover agents"},
     {"name": "ask_user", "group": "Interaction", "description": "Ask the user a structured question"},
     {"name": "chat_history", "group": "Memory", "description": "List, read, and search past chats"},
+    {"name": "kanban_boards", "group": "Kanban", "description": "List kanban boards and card counts"},
+    {"name": "kanban_board", "group": "Kanban", "description": "Read a kanban board's columns and cards"},
+    {"name": "kanban_create_board", "group": "Kanban", "description": "Create a new kanban board"},
+    {"name": "kanban_add_column", "group": "Kanban", "description": "Add a column to a kanban board"},
+    {"name": "kanban_add_card", "group": "Kanban", "description": "Add a card to a kanban board"},
+    {"name": "kanban_update_card", "group": "Kanban", "description": "Edit a kanban card or add a progress note"},
+    {"name": "kanban_move_card", "group": "Kanban", "description": "Move or reorder a kanban card"},
+    {"name": "kanban_archive_card", "group": "Kanban", "description": "Archive a completed kanban card"},
 )
 
 KNOWN_TOOL_NAMES = frozenset(t["name"] for t in KNOWN_TOOLS)

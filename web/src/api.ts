@@ -755,6 +755,133 @@ export const api = {
       { method: "POST", body: JSON.stringify(payload) }
     ),
 
+  kanbanBoards: (sessionId?: string) =>
+    json<KanbanBoardList>(
+      sessionId
+        ? `/api/kanban/boards?sessionId=${encodeURIComponent(sessionId)}`
+        : "/api/kanban/boards"
+    ),
+  kanbanCreateBoard: (input: {
+    name: string;
+    description?: string;
+    columns?: string[];
+    workspace?: string;
+    sessionId?: string;
+  }) =>
+    json<{ board: KanbanBoard }>("/api/kanban/boards", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  kanbanBoard: (id: string, ifVersion?: number) =>
+    json<{ board?: KanbanBoard; unchanged?: boolean; id?: string; version?: number }>(
+      ifVersion !== undefined
+        ? `/api/kanban/boards/${encodeURIComponent(id)}?version=${ifVersion}`
+        : `/api/kanban/boards/${encodeURIComponent(id)}`
+    ),
+  kanbanUpdateBoard: (
+    id: string,
+    patch: { name?: string; description?: string; workspace?: string }
+  ) =>
+    json<{ board: KanbanBoard }>(`/api/kanban/boards/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+  kanbanDeleteBoard: (id: string) =>
+    json<{ ok: true; id: string }>(`/api/kanban/boards/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  kanbanAddColumn: (boardId: string, name: string, position?: number) =>
+    json<{ board: KanbanBoard; column: KanbanColumn }>(
+      `/api/kanban/boards/${encodeURIComponent(boardId)}/columns`,
+      { method: "POST", body: JSON.stringify({ name, position }) }
+    ),
+  kanbanUpdateColumn: (
+    boardId: string,
+    colId: string,
+    patch: { name?: string; position?: number }
+  ) =>
+    json<{ board: KanbanBoard }>(
+      `/api/kanban/boards/${encodeURIComponent(boardId)}/columns/${encodeURIComponent(colId)}`,
+      { method: "PATCH", body: JSON.stringify(patch) }
+    ),
+  kanbanDeleteColumn: (boardId: string, colId: string, moveTo?: string) =>
+    json<{ board: KanbanBoard }>(
+      `/api/kanban/boards/${encodeURIComponent(boardId)}/columns/${encodeURIComponent(colId)}`,
+      { method: "DELETE", body: JSON.stringify(moveTo ? { moveTo } : {}) }
+    ),
+  kanbanAddCard: (
+    boardId: string,
+    input: {
+      title: string;
+      column?: string;
+      position?: number;
+      description?: string;
+      labels?: string[];
+      assignee?: string;
+      priority?: KanbanPriority;
+      due?: string | null;
+      sessionId?: string | null;
+    }
+  ) =>
+    json<{ board: KanbanBoard; card: KanbanCard }>(
+      `/api/kanban/boards/${encodeURIComponent(boardId)}/cards`,
+      { method: "POST", body: JSON.stringify(input) }
+    ),
+  kanbanUpdateCard: (
+    cardId: string,
+    patch: {
+      title?: string;
+      description?: string;
+      labels?: string[];
+      assignee?: string;
+      priority?: KanbanPriority;
+      due?: string | null;
+      archived?: boolean;
+      sessionId?: string | null;
+      note?: string;
+    }
+  ) =>
+    json<{ board: KanbanBoard; card: KanbanCard; changed: string[] }>(
+      `/api/kanban/cards/${encodeURIComponent(cardId)}`,
+      { method: "PATCH", body: JSON.stringify(patch) }
+    ),
+  kanbanMoveCard: (
+    cardId: string,
+    input: { column: string; position?: number; note?: string }
+  ) =>
+    json<{
+      board: KanbanBoard;
+      card: KanbanCard;
+      from: KanbanColumn;
+      to: KanbanColumn;
+    }>(`/api/kanban/cards/${encodeURIComponent(cardId)}/move`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  kanbanAddCardNote: (cardId: string, note: string) =>
+    json<{ board: KanbanBoard; card: KanbanCard }>(
+      `/api/kanban/cards/${encodeURIComponent(cardId)}/notes`,
+      { method: "POST", body: JSON.stringify({ note }) }
+    ),
+  kanbanDeleteCard: (cardId: string) =>
+    json<{ ok: true; id: string; boardId: string; version: number }>(
+      `/api/kanban/cards/${encodeURIComponent(cardId)}`,
+      { method: "DELETE" }
+    ),
+  kanbanSpawnCard: (
+    cardId: string,
+    input?: { sessionId?: string; agentId?: string; mode?: string; model?: string }
+  ) =>
+    json<{
+      kind: "subagent" | "session";
+      sessionId: string;
+      board: KanbanBoard;
+      card: KanbanCard;
+    }>(`/api/kanban/cards/${encodeURIComponent(cardId)}/spawn`, {
+      method: "POST",
+      body: JSON.stringify(input ?? {}),
+    }),
+
   abort: (id: string) => json<{ ok: true }>(`/api/sessions/${id}/abort`, { method: "POST" }),
 
   /** Cheap: never starts pi. Stats are null when the session is not live. */
@@ -1158,3 +1285,73 @@ export interface UpdaterStatus {
   progress: string[];
   config: UpdaterConfig;
 }
+
+export type KanbanPriority = "" | "low" | "medium" | "high" | "urgent";
+
+export type KanbanActor =
+  | { kind: "person" }
+  | { kind: "agent"; chat: { id: string; title: string; agentId?: string } };
+
+export interface KanbanActivity {
+  at: number;
+  by: KanbanActor;
+  did: "created" | "edited" | "moved" | "archived" | "restored" | "noted";
+  column?: string;
+  from?: string;
+  to?: string;
+  fields?: string[];
+  note?: string;
+}
+
+export interface KanbanColumn {
+  id: string;
+  name: string;
+}
+
+export interface KanbanCard {
+  id: string;
+  boardId: string;
+  title: string;
+  description: string;
+  labels: string[];
+  assignee: string;
+  priority: KanbanPriority;
+  due: string | null;
+  column: string;
+  position: number;
+  archived: boolean;
+  sessionId: string | null;
+  created: number;
+  updated: number;
+  activity: KanbanActivity[];
+}
+
+export interface KanbanBoard {
+  id: string;
+  name: string;
+  description: string;
+  workspace: string;
+  version: number;
+  created: number;
+  updated: number;
+  columns: KanbanColumn[];
+  cards: KanbanCard[];
+}
+
+export interface KanbanBoardSummary {
+  id: string;
+  name: string;
+  description: string;
+  workspace: string;
+  version: number;
+  updated: number;
+  columns: { id: string; name: string; cards: number }[];
+  archived: number;
+}
+
+export interface KanbanBoardList {
+  version: string;
+  boards: KanbanBoardSummary[];
+  chatBoardId?: string | null;
+}
+
