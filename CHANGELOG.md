@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.6 (2026-12-14)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Other Changes
+* feat: add shared Kanban task board, agent tools, and swarm dispatch by @fcstr in https://github.com/fcstr/pythagoras/pull/21
+* feat: add dockable Files and Git panels with live agent tracking, diffs, and PRs by @fcstr in https://github.com/fcstr/pythagoras/pull/23
+
+
+**Full Changelog**: https://github.com/fcstr/pythagoras/compare/v0.1.5...v0.1.6
+
 ## 0.1.5 (2026-12-14)
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
