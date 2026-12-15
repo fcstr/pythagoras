@@ -11,10 +11,12 @@ RUN npm run build -w @pythagoras/web
 FROM node:22.24.0-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
 WORKDIR /app
 
-# Python 3 for the Pythagoras backend, plus git/openssh/curl/wget for agent tooling.
+# Python 3 for the Pythagoras backend, plus git/openssh/curl/wget and OS sandbox tools.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      python3 git openssh-client ca-certificates curl wget \
-    && rm -rf /var/lib/apt/lists/*
+      python3 git openssh-client ca-certificates curl wget sudo file util-linux \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system pi-sandbox \
+    && useradd --system --gid pi-sandbox --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin pi-tools
 
 # uv, so the agent can run Python tooling — a large share of MCP servers are
 # Python and are launched with uvx.

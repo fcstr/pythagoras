@@ -10,6 +10,7 @@ export type Item =
       status: "running" | "done" | "error";
       detail?: string;
       details?: Record<string, any>;
+      flagged?: { id: string; signals: string[] };
     }
   | { kind: "notice"; id: string; text: string; tone: "info" | "error" };
 
@@ -103,12 +104,16 @@ export function buildTranscript(events: PortalEvent[]): Item[] {
       case "tool_execution_end": {
         // Close the most recent still-running tool of the same name.
         const name = String(p.toolName ?? p.name ?? "tool");
+        const flagged = extractFlaggedFromResult(p.result);
         for (let i = items.length - 1; i >= 0; i--) {
           const it = items[i];
           if (it.kind === "tool" && it.status === "running" && it.name === name) {
             it.status = p.isError || p.error ? "error" : "done";
             if (p.result && typeof p.result === "object" && p.result.details && typeof p.result.details === "object") {
               it.details = p.result.details as Record<string, any>;
+            }
+            if (flagged) {
+              it.flagged = flagged;
             }
             break;
           }
@@ -146,6 +151,24 @@ export function buildTranscript(events: PortalEvent[]): Item[] {
 
   // Anything still open belongs to a run in flight.
   return items;
+}
+
+function extractFlaggedFromResult(result: any): { id: string; signals: string[] } | undefined {
+  const parts = Array.isArray(result?.content) ? result.content : [];
+  for (const part of parts) {
+    if (part?.type === "text" && typeof part.text === "string") {
+      const m = /^<<<untrusted:([0-9a-f]{16})>>> \(suspected prompt injection: ([a-z, -]+)\)/.exec(
+        part.text
+      );
+      if (m) {
+        return {
+          id: m[1],
+          signals: m[2].split(",").map((s) => s.trim()).filter(Boolean),
+        };
+      }
+    }
+  }
+  return undefined;
 }
 
 function summarizeToolInput(p: any): string | undefined {

@@ -124,9 +124,9 @@ def interpret_answer(open_ui: dict[str, Any], text: str) -> Optional[dict[str, A
         return None
     if method == "confirm":
         if re.match(r"^(y|yes|ok|okay|sure|do it)$", answer, re.IGNORECASE):
-            return {"value": True}
+            return {"confirmed": True, "value": True}
         if re.match(r"^(n|no|nope|don't|dont)$", answer, re.IGNORECASE):
-            return {"value": False}
+            return {"confirmed": False, "value": False}
         return None
     return {"value": answer} if answer else None
 

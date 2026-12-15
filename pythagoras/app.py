@@ -22,6 +22,7 @@ from .api_channels import channels_routes
 from .api_extensions import extensions_routes
 from .api_files import files_routes
 from .api_git import git_routes
+from .api_guard import guard_routes, internal_guard_routes
 from .api_kanban import internal_kanban_routes, kanban_routes
 from .api_mcp import mcp_routes
 from .api_modes_tools import internal_modes_routes, modes_and_tools_routes
@@ -29,6 +30,7 @@ from .api_packages import packages_routes
 from .api_people import people_routes
 from .api_projects import projects_routes
 from .api_routines import routines_routes
+from .api_sandbox import sandbox_routes
 from .api_skills import skills_routes
 from .api_subagents import internal_subagent_routes, subagent_routes
 from .api_terminal import terminal_routes
@@ -147,6 +149,7 @@ def build_app(web_dist: Optional[str] = None) -> App:
     internal_subagent_routes(app)
     internal_modes_routes(app)
     internal_kanban_routes(app)
+    internal_guard_routes(app)
 
     app.use("/api", require_auth)
 
@@ -463,7 +466,10 @@ def build_app(web_dist: Optional[str] = None) -> App:
         subagents.stop_children_of(session["id"])
         sessions.stop(session["id"])
         deleted_ids = delete_session(session["id"])
+        from .guard import guard as _guard
+
         for sid in deleted_ids:
+            _guard.forget_taint(sid)
             try:
                 sessions.remove_files(sid)
             except Exception:
@@ -510,7 +516,14 @@ def build_app(web_dist: Optional[str] = None) -> App:
         id_ = body.get("id")
         if not isinstance(id_, str):
             return error_response(400, "id required")
-        delivered = sessions.respond_ui(session["id"], id_, {"value": body.get("value"), "cancelled": bool(body.get("cancelled"))})
+        ui_payload: dict[str, Any] = {"cancelled": bool(body.get("cancelled"))}
+        if "confirmed" in body:
+            ui_payload["confirmed"] = bool(body.get("confirmed"))
+        if "value" in body:
+            ui_payload["value"] = body.get("value")
+            if "confirmed" not in ui_payload and isinstance(body.get("value"), bool):
+                ui_payload["confirmed"] = body["value"]
+        delivered = sessions.respond_ui(session["id"], id_, ui_payload)
         return {"ok": delivered, "note": None if delivered else "Request already resolved or expired"}
 
     @app.post("/api/sessions/:id/abort")
@@ -884,6 +897,8 @@ def build_app(web_dist: Optional[str] = None) -> App:
     kanban_routes(app)
     files_routes(app)
     git_routes(app)
+    guard_routes(app)
+    sandbox_routes(app)
     extensions_routes(app)
     channels_routes(app)
     routines_routes(app)
@@ -960,6 +975,20 @@ def run() -> None:
     print(f"  runner:   {'daemon (sessions survive restarts)' if runner_ok else 'in-process'}")
     print(f"  workspaces: {WORKSPACE_ROOT}")
     print(f"  auth:     {'password' if AUTH_ENABLED else 'DISABLED'}")
+
+    # Re-apply OS sandbox permissions/sudoers if enabled (skips deep walk when unchanged).
+    from .sandbox import apply_on_start as apply_sandbox_on_start
+
+    def _start_sandbox() -> None:
+        try:
+            rep = apply_sandbox_on_start()
+            if rep is not None:
+                status = "ok" if rep.get("ok") else "warnings"
+                print(f"  sandbox:  on ({status})", flush=True)
+        except Exception as e:
+            print(f"[portal] sandbox startup failed: {e}", flush=True)
+
+    threading.Thread(target=_start_sandbox, daemon=True).start()
 
     # Schedules resume with the server; a routine due while it was down does
     # not fire retroactively, it simply waits for its next slot.

@@ -285,8 +285,13 @@ class PiRpcClient:
 
     def respond_ui(self, id_: str, response: dict) -> bool:
         """RPC mode answers dialogs with its own message type."""
+        payload = dict(response)
+        # pi's RPC `confirm` handler expects `confirmed: boolean`, while `select`/`input`
+        # expect `value`. Accept either from callers and populate `confirmed` for booleans.
+        if "confirmed" not in payload and isinstance(payload.get("value"), bool):
+            payload["confirmed"] = payload["value"]
         try:
-            self._write(json.dumps({"type": "extension_ui_response", "id": id_, **response}) + "\n")
+            self._write(json.dumps({"type": "extension_ui_response", "id": id_, **payload}) + "\n")
             return True
         except (OSError, ValueError):
             return False

@@ -9,11 +9,13 @@ from typing import Optional, Union
 
 from .agents import DEFAULT_AGENT, get_agent
 from .db import (
+    GUARD_RULE_NAMES,
     _row,
     _rows,
     get_db,
     get_default_report_to,
     list_routine_sessions,
+    routine_exemptions,
     set_default_report_to,
 )
 from .httpd import App, error_response
@@ -52,6 +54,7 @@ def _to_api(row: dict) -> dict:
         "instructions": row["instructions"],
         "freshSession": bool(row["fresh_session"]),
         "guard": row["guard"] == 1,
+        "guardExempt": sorted(routine_exemptions(row["slug"])),
         "browser": row["browser"] == 1,
         "agentId": row.get("agent_id") or DEFAULT_AGENT,
         "timeoutMinutes": row.get("timeout_minutes"),
@@ -310,9 +313,13 @@ def routines_routes(app: App) -> None:
         if isinstance(body.get("instructions"), str):
             sets.append("instructions = ?")
             values.append(body["instructions"].strip())
-        if isinstance(body.get("guard"), bool):
-            sets.append("guard = ?")
-            values.append(1 if body["guard"] else 0)
+        if isinstance(body.get("guardExempt"), list):
+            valid_ex = [str(x) for x in body["guardExempt"] if str(x) in GUARD_RULE_NAMES]
+            sets += ["guard_exempt = ?", "guard = ?"]
+            values += [",".join(valid_ex), 0 if len(valid_ex) == len(GUARD_RULE_NAMES) else 1]
+        elif isinstance(body.get("guard"), bool):
+            sets += ["guard = ?", "guard_exempt = ?"]
+            values += [1 if body["guard"] else 0, "" if body["guard"] else ",".join(GUARD_RULE_NAMES)]
         if isinstance(body.get("browser"), bool):
             sets.append("browser = ?")
             values.append(1 if body["browser"] else 0)

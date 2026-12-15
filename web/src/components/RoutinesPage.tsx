@@ -708,13 +708,18 @@ function RoutineDetail({
           className="flex w-full items-center gap-3 rounded-lg px-1 py-1.5 text-left transition hover:bg-fg/5"
         >
           <div className="min-w-0 flex-1">
-            <p className="text-sm text-fg">Injection guard</p>
+            <p className="text-sm text-fg">
+              Injection guard
+              {guard && r.guardExempt && r.guardExempt.length > 0 && (
+                <span className="ml-2 rounded bg-accent/12 px-1.5 py-0.5 font-mono text-[10px] text-accent">
+                  exempt: {r.guardExempt.join(", ")}
+                </span>
+              )}
+            </p>
             <p className="text-[11px] text-fg-subtle">
-              On: after reading anything untrusted — logs fetched over the network, a web page,
-              mail — this run cannot push, write onto PATH, upload or read credentials. Turn it
-              off for work that reads those things and then has to act on them. Content is still
-              labelled as untrusted, and anything it does that the rules would have stopped is
-              recorded in Audit.
+              On: after reading flagged untrusted content, this run cannot run risky actions.
+              Configure fine-grained per-rule exemptions under Settings → Guard, or toggle off
+              here to exempt all rules. Everything let through is recorded in Audit.
             </p>
           </div>
           <span

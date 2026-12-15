@@ -112,6 +112,9 @@ class SessionManager:
         self._cancel_pending: set[str] = set()
         # Client startup in flight, so two callers cannot launch two of them.
         self._starting: dict[str, dict[str, Any]] = {}
+        # Busy sessions queued to drop their pi process once their current turn settles
+        # (used when toggling the OS sandbox so tools switch cleanly).
+        self._pending_reload: set[str] = set()
         # Optional external runner daemon so `pi` sessions survive portal restarts.
         self._runner: Optional[RunnerClient] = None
 
@@ -173,6 +176,15 @@ class SessionManager:
 
     def _on_runner_event(self, session_id: str, row: dict) -> None:
         self._emit(f"session:{session_id}", row)
+        if row.get("type") == "agent_settled":
+            self._maybe_deferred_reload(session_id)
+
+    def _maybe_deferred_reload(self, session_id: str) -> None:
+        with self._lock:
+            due = session_id in self._pending_reload
+            self._pending_reload.discard(session_id)
+        if due:
+            threading.Thread(target=self.stop, args=(session_id,), daemon=True).start()
 
     def active_session_ids(self) -> list[str]:
         if self._runner:
@@ -334,6 +346,7 @@ class SessionManager:
         from .api_agents import INTERNAL_TOKEN
         from .chat_modes import effective_excluded_tools, get_mode
         from .executors import has_real_gemini_key, has_real_openrouter_key
+        from .sandbox import identity_of, prepare_folder, project_skill_paths, resolve_pi_module_path, sandbox_on
         from .subagents import subagents
 
         settings = get_settings()
@@ -360,6 +373,22 @@ class SessionManager:
             mode_instructions = (mode_instructions + temp_note).strip()
         exclude_tools = effective_excluded_tools(session)
 
+        sandbox_opts: dict[str, Any] = {"sandboxEnabled": False}
+        if EXECUTOR_KIND == "host" and sandbox_on():
+            try:
+                prepare_folder(session["workspace"], owner_agent["id"])
+                who = identity_of(owner_agent["id"])
+                pi_mod = resolve_pi_module_path()
+                if pi_mod:
+                    sandbox_opts = {
+                        "sandboxEnabled": True,
+                        "sandboxWho": who,
+                        "sandboxPiModule": pi_mod,
+                        "sandboxSkillPaths": project_skill_paths(session["workspace"]),
+                    }
+            except Exception as e:
+                print(f"[sandbox] failed to prepare session {session_id}: {e}", flush=True)
+
         launch_opts = {
             "sessionId": session_id,
             "workspacePath": session["workspace"],
@@ -368,6 +397,8 @@ class SessionManager:
             "sessionKind": session_kind,
             "internalUrl": f"http://127.0.0.1:{portal_port}",
             "internalToken": INTERNAL_TOKEN,
+            "guardEnabled": True,
+            **sandbox_opts,
             "subagentEnabled": can_subagent,
             "subagentMode": sub_cfg.get("mode", "background"),
             "subagentMaxParallel": sub_cfg.get("maxParallel", 3),
@@ -429,6 +460,7 @@ class SessionManager:
             # all of it still the model working.
             if msg.get("type") == "agent_settled":
                 self._mark(session_id, "idle")
+                self._maybe_deferred_reload(session_id)
 
         def on_stderr(chunk: str):
             text = chunk.strip()
@@ -771,6 +803,27 @@ class SessionManager:
             raise RuntimeError(
                 "The conversation is still being compacted. Nothing else can run until it finishes."
             )
+
+    def reload_idle(self) -> dict[str, int]:
+        """Restart idle open pi sessions so sandbox/tool changes take effect on next turn.
+
+        Busy sessions are queued to drop their process once their current turn settles.
+        """
+        ids = self.active_session_ids()
+        reloaded = 0
+        waiting = 0
+        for sid in ids:
+            if self.is_busy(sid):
+                with self._lock:
+                    self._pending_reload.add(sid)
+                waiting += 1
+            else:
+                try:
+                    self.stop(sid)
+                    reloaded += 1
+                except Exception:
+                    pass
+        return {"reloaded": reloaded, "waiting": waiting}
 
     def refresh_settings(self) -> int:
         """Push a change to pi's settings file into every session already open.
