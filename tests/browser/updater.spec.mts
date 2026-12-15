@@ -138,7 +138,8 @@ test("updates panel checks tags, saves policy, recovers from error, and reloads 
   const reloaded = page.waitForEvent("load");
   await page.getByRole("button", { name: "Update to v0.1.1" }).click();
   await reloaded;
-  await expect(page.getByText("v0.1.1")).toBeVisible();
+  await expect(page.getByText("v0.1.1", { exact: true }).first()).toBeVisible();
+  await expect(page.getByRole("status").getByText("Updated to v0.1.1")).toBeVisible();
   await expect(page.getByText("Up to date")).toBeVisible();
   expect(failures).toEqual([]);
 });
