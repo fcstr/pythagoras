@@ -1,0 +1,323 @@
+/**
+ * Semantic theme tokens and built-in light/dark colour palettes
+ * (Warm, Dusk, Forest, Ocean, Rose, Amber, Mono).
+ *
+ * Pure module with zero DOM or React dependencies so unit tests can exercise
+ * palette validation directly.
+ */
+
+export const TOKENS = [
+  "canvas",
+  "surface",
+  "raised",
+  "line",
+  "fg",
+  "fg-muted",
+  "fg-subtle",
+  "fg-faint",
+  "accent",
+  "accent-fg",
+  "ok",
+  "warn",
+  "danger",
+  "terminal",
+  "terminal-fg",
+] as const;
+
+export type Token = (typeof TOKENS)[number];
+export type Colours = Partial<Record<Token, string>>;
+
+export interface Palette {
+  id: string;
+  name: string;
+  light?: Colours;
+  dark?: Colours;
+}
+
+const TRIPLET = /^\d{1,3} \d{1,3} \d{1,3}$/;
+
+export function toTriplet(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  if (TRIPLET.test(text)) return text.split(" ").every((n) => Number(n) <= 255) ? text : null;
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(text)?.[1];
+  if (!hex) return null;
+  const full = hex.length === 3 ? [...hex].map((c) => c + c).join("") : hex;
+  return [0, 2, 4].map((at) => parseInt(full.slice(at, at + 2), 16)).join(" ");
+}
+
+export function coloursOf(given: unknown): Colours | null {
+  if (given === undefined) return {};
+  if (!given || typeof given !== "object" || Array.isArray(given)) return null;
+  const out: Colours = {};
+  for (const [token, value] of Object.entries(given)) {
+    const colour = toTriplet(value);
+    if (!TOKENS.includes(token as Token) || !colour) return null;
+    out[token as Token] = colour;
+  }
+  return out;
+}
+
+function makePalette(
+  id: string,
+  name: string,
+  raw: { dark: Record<string, string>; light: Record<string, string> },
+): Palette {
+  return {
+    id,
+    name,
+    dark: coloursOf(raw.dark) ?? {},
+    light: coloursOf(raw.light) ?? {},
+  };
+}
+
+export const BUILT_IN_PALETTES: readonly Palette[] = [
+  makePalette("warm", "Warm", {
+    dark: {
+      canvas: "#161412",
+      surface: "#1e1b19",
+      raised: "#292623",
+      line: "#3a3632",
+      fg: "#f3efe9",
+      "fg-muted": "#c4b9aa",
+      "fg-subtle": "#aea394",
+      "fg-faint": "#a5998d",
+      accent: "#d97757",
+      "accent-fg": "#161412",
+      ok: "#86c48f",
+      warn: "#e5b567",
+      danger: "#f58b7e",
+      terminal: "#100e0d",
+      "terminal-fg": "#e6e0d6",
+    },
+    light: {
+      canvas: "#faf9f5",
+      surface: "#ffffff",
+      raised: "#f0eee6",
+      line: "#e0dcd0",
+      fg: "#29261f",
+      "fg-muted": "#52493e",
+      "fg-subtle": "#5f564a",
+      "fg-faint": "#6a6155",
+      accent: "#a8441c",
+      "accent-fg": "#ffffff",
+      ok: "#1f7340",
+      warn: "#8c5806",
+      danger: "#b3301f",
+    },
+  }),
+  makePalette("dusk", "Dusk", {
+    dark: {
+      canvas: "#1b1626",
+      surface: "#241e33",
+      raised: "#302843",
+      line: "#42385a",
+      fg: "#f4f0fa",
+      "fg-muted": "#c4bcd6",
+      "fg-subtle": "#b0a7c4",
+      "fg-faint": "#a49bb9",
+      accent: "#ff79c6",
+      "accent-fg": "#1b1626",
+      ok: "#50fa7b",
+      warn: "#f1fa8c",
+      danger: "#ff6e6e",
+      terminal: "#15111e",
+      "terminal-fg": "#e2dcf0",
+    },
+    light: {
+      canvas: "#faf7ff",
+      surface: "#ffffff",
+      raised: "#f3eefc",
+      line: "#e2daf0",
+      fg: "#221a30",
+      "fg-muted": "#54486a",
+      "fg-subtle": "#64587a",
+      "fg-faint": "#6c6182",
+      accent: "#a83282",
+      "accent-fg": "#ffffff",
+      ok: "#047c57",
+      warn: "#966209",
+      danger: "#cd283c",
+    },
+  }),
+  makePalette("forest", "Forest", {
+    dark: {
+      canvas: "#0e1311",
+      surface: "#141c18",
+      raised: "#1d2822",
+      line: "#2b3b33",
+      fg: "#f9faf9",
+      "fg-muted": "#bccdc5",
+      "fg-subtle": "#9fb7ab",
+      "fg-faint": "#85a394",
+      accent: "#34b469",
+      "accent-fg": "#0e1311",
+      ok: "#62d28b",
+      warn: "#f4b027",
+      danger: "#f48279",
+      terminal: "#0b0f0d",
+      "terminal-fg": "#c6ceca",
+    },
+    light: {
+      canvas: "#e6f2ec",
+      surface: "#f2f8f5",
+      raised: "#dcece4",
+      line: "#c3dfd1",
+      fg: "#141d18",
+      "fg-muted": "#1e4531",
+      "fg-subtle": "#25573e",
+      "fg-faint": "#2d694b",
+      accent: "#107241",
+      "accent-fg": "#ffffff",
+      ok: "#21723f",
+      warn: "#875c07",
+      danger: "#c61c10",
+      terminal: "#12261c",
+      "terminal-fg": "#d6e3dc",
+    },
+  }),
+  makePalette("ocean", "Ocean", {
+    dark: {
+      canvas: "#0b1016",
+      surface: "#101820",
+      raised: "#17222d",
+      line: "#233243",
+      fg: "#f2f3f4",
+      "fg-muted": "#b9c5d2",
+      "fg-subtle": "#9daec1",
+      "fg-faint": "#8499b0",
+      accent: "#3899fa",
+      "accent-fg": "#0b1016",
+      ok: "#54cd81",
+      warn: "#f3a915",
+      danger: "#f37a71",
+      terminal: "#090c11",
+      "terminal-fg": "#c5ccd3",
+    },
+    light: {
+      canvas: "#e3edf8",
+      surface: "#f2f7fc",
+      raised: "#d6e4f5",
+      line: "#b9d2ef",
+      fg: "#11161c",
+      "fg-muted": "#1f3b5c",
+      "fg-subtle": "#274c76",
+      "fg-faint": "#305c8f",
+      accent: "#0f58be",
+      "accent-fg": "#ffffff",
+      ok: "#206e3d",
+      warn: "#825907",
+      danger: "#bf1b0f",
+      terminal: "#0d1b2b",
+      "terminal-fg": "#d1d8df",
+    },
+  }),
+  makePalette("rose", "Rose", {
+    dark: {
+      canvas: "#130e10",
+      surface: "#1c1417",
+      raised: "#281d20",
+      line: "#3b2b30",
+      fg: "#f3f1f1",
+      "fg-muted": "#d0bec3",
+      "fg-subtle": "#bea5ac",
+      "fg-faint": "#ad8e97",
+      accent: "#f65c82",
+      "accent-fg": "#130e10",
+      ok: "#51cd7e",
+      warn: "#f2a70f",
+      danger: "#f3786f",
+      terminal: "#0f0b0c",
+      "terminal-fg": "#d2c9cb",
+    },
+    light: {
+      canvas: "#f9e7ec",
+      surface: "#fcf4f6",
+      raised: "#f5dae2",
+      line: "#eebfcd",
+      fg: "#1a1214",
+      "fg-muted": "#5a2938",
+      "fg-subtle": "#743448",
+      "fg-faint": "#8e4057",
+      accent: "#b71a49",
+      "accent-fg": "#ffffff",
+      ok: "#206d3c",
+      warn: "#815807",
+      danger: "#bd1b0f",
+      terminal: "#261218",
+      "terminal-fg": "#dfd1d5",
+    },
+  }),
+  makePalette("amber", "Amber", {
+    dark: {
+      canvas: "#13120e",
+      surface: "#1c1a15",
+      raised: "#27241e",
+      line: "#3a362c",
+      fg: "#f8f8f7",
+      "fg-muted": "#cdc8bc",
+      "fg-subtle": "#b7b0a0",
+      "fg-faint": "#a49b86",
+      accent: "#f6ae06",
+      "accent-fg": "#13120e",
+      ok: "#5fd088",
+      warn: "#f3ae22",
+      danger: "#f47f77",
+      terminal: "#0f0d0b",
+      "terminal-fg": "#ceccc6",
+    },
+    light: {
+      canvas: "#f9f0da",
+      surface: "#fcf7ed",
+      raised: "#f7eacd",
+      line: "#f1dba7",
+      fg: "#211d16",
+      "fg-muted": "#4a3e20",
+      "fg-subtle": "#5e4d28",
+      "fg-faint": "#715d30",
+      accent: "#9f5704",
+      "accent-fg": "#ffffff",
+      ok: "#227440",
+      warn: "#895d07",
+      danger: "#c91d10",
+      terminal: "#221d11",
+      "terminal-fg": "#dedacf",
+    },
+  }),
+  makePalette("mono", "Mono", {
+    dark: {
+      canvas: "#111111",
+      surface: "#181818",
+      raised: "#222222",
+      line: "#333333",
+      fg: "#f5f5f5",
+      "fg-muted": "#c6c6c6",
+      "fg-subtle": "#aeaeae",
+      "fg-faint": "#999999",
+      accent: "#ececec",
+      "accent-fg": "#111111",
+      ok: "#57ce83",
+      warn: "#f3aa17",
+      danger: "#f47b72",
+      terminal: "#0d0d0d",
+      "terminal-fg": "#cccccc",
+    },
+    light: {
+      canvas: "#e7e7e7",
+      surface: "#f2f2f2",
+      raised: "#dedede",
+      line: "#c9c9c9",
+      fg: "#111111",
+      "fg-muted": "#373737",
+      "fg-subtle": "#474747",
+      "fg-faint": "#575757",
+      accent: "#0f0f0f",
+      "accent-fg": "#ffffff",
+      ok: "#1f6b3b",
+      warn: "#7e5607",
+      danger: "#ba1b0f",
+      terminal: "#1a1a1a",
+      "terminal-fg": "#d7d7d7",
+    },
+  }),
+];
