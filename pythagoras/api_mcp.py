@@ -19,6 +19,7 @@ from typing import Optional
 
 from .httpd import App, error_response
 from .pi_settings import pi_agent_dir
+from .tool_lazy import VALID_EXPOSURES, get_lazy_config, set_lazy_config
 
 
 def mcp_config_path() -> str:
@@ -137,6 +138,25 @@ def _validate_entry(entry: object) -> Optional[str]:
     return None
 
 
+def has_deferred_mcp_servers() -> bool:
+    """True when any enabled MCP server in `mcp.json` uses deferred (`tool_search`) exposure."""
+    state = read_mcp_file()
+    entries = (state.get("config") or {}).get("mcpServers") or {}
+    for entry in entries.values():
+        if not isinstance(entry, dict) or entry.get("disabled") is True:
+            continue
+        if str(entry.get("exposure") or "").strip().lower() == "deferred":
+            return True
+    return False
+
+
+def _exposure_of(entry: dict) -> str:
+    raw = str(entry.get("exposure") or "").strip().lower()
+    if raw == "codemode-deferred":
+        return "codemode"
+    return raw if raw in VALID_EXPOSURES else "codemode"
+
+
 def mcp_routes(app: App) -> None:
     @app.get("/api/mcp")
     def mcp_get(req):
@@ -149,9 +169,12 @@ def mcp_routes(app: App) -> None:
                     "entry": entry,
                     "transport": _transport_of(entry),
                     "disabled": entry.get("disabled") is True,
+                    "exposure": _exposure_of(entry),
+                    "description": entry.get("description") if isinstance(entry.get("description"), str) else "",
                 }
                 for name, entry in config["mcpServers"].items()
             ]
+            lazy = get_lazy_config()
             return {
                 "path": mcp_config_path(),
                 "exists": os.path.exists(mcp_config_path()),
@@ -159,11 +182,88 @@ def mcp_routes(app: App) -> None:
                 "adapterSpec": f"npm:{ADAPTER}",
                 "servers": servers,
                 "settings": config.get("settings") or {},
+                "autoEnableCodemode": config.get("autoEnableCodemode") is not False,
+                "lazy": lazy,
                 "raw": state["raw"],
                 "parseError": state.get("error"),
             }
         except Exception as error:
             return error_response(500, str(error))
+
+    @app.put("/api/mcp/servers/:name/exposure")
+    def mcp_server_exposure_put(req):
+        """Set a single MCP server's exposure (`deferred` | `codemode` | `direct` | `hidden`)."""
+        name = req.params["name"]
+        body = req.json or {}
+        exposure = str(body.get("exposure") or "").strip().lower()
+        if exposure not in VALID_EXPOSURES:
+            return error_response(400, f"exposure must be one of: {', '.join(VALID_EXPOSURES)}")
+        state = read_mcp_file()
+        if state.get("error"):
+            return error_response(409, f'Fix the file first: {state["error"]}')
+        config = state["config"]
+        entry = config["mcpServers"].get(name)
+        if not isinstance(entry, dict):
+            return error_response(404, f'No MCP server called "{name}"')
+        updated = {**entry, "exposure": exposure}
+        if isinstance(body.get("description"), str):
+            desc = body["description"].strip()
+            if desc:
+                updated["description"] = desc
+            else:
+                updated.pop("description", None)
+        config["mcpServers"][name] = updated
+        try:
+            write_mcp_file(config)
+            return {"ok": True, "name": name, "exposure": exposure}
+        except OSError as error:
+            return error_response(500, str(error))
+
+    @app.get("/api/mcp/lazy")
+    def mcp_lazy_get(req):
+        state = read_mcp_file()
+        config = state["config"]
+        return {
+            **get_lazy_config(),
+            "autoEnableCodemode": config.get("autoEnableCodemode") is not False,
+        }
+
+    @app.put("/api/mcp/lazy")
+    def mcp_lazy_put(req):
+        body = req.json or {}
+        if not isinstance(body, dict):
+            return error_response(400, "Expected JSON object")
+        cfg = set_lazy_config(
+            limits=body.get("limits") if "limits" in body else None,
+            marks=body.get("marks") if "marks" in body else None,
+        )
+        state = read_mcp_file()
+        config = state["config"]
+        changed_file = False
+        if isinstance(body.get("autoEnableCodemode"), bool):
+            config["autoEnableCodemode"] = body["autoEnableCodemode"]
+            changed_file = True
+        if body.get("applyToServers") is True and not state.get("error"):
+            marks = cfg["marks"]
+            for srv_name, entry in config["mcpServers"].items():
+                if not isinstance(entry, dict):
+                    continue
+                mark = marks.get(srv_name)
+                if mark == "lazy":
+                    entry["exposure"] = "deferred"
+                    changed_file = True
+                elif mark == "direct":
+                    entry["exposure"] = "direct"
+                    changed_file = True
+        if changed_file:
+            try:
+                write_mcp_file(config)
+            except OSError as error:
+                return error_response(500, str(error))
+        return {
+            **cfg,
+            "autoEnableCodemode": config.get("autoEnableCodemode") is not False,
+        }
 
     @app.put("/api/mcp/servers/:name")
     def mcp_server_put(req):

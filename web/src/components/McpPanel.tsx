@@ -14,7 +14,14 @@ import {
   LuTrash2,
   LuTriangleAlert,
 } from "react-icons/lu";
-import { api, type McpConfigView, type McpServerEntry, type McpServerView } from "../api";
+import {
+  api,
+  type LazyToolConfig,
+  type McpConfigView,
+  type McpExposure,
+  type McpServerEntry,
+  type McpServerView,
+} from "../api";
 
 const inputCls =
   "w-full rounded-lg border border-line bg-raised/60 px-3 py-2 text-sm outline-none transition placeholder:text-fg-faint focus:border-accent/60";
@@ -215,6 +222,9 @@ export function McpPanel({ onError }: { onError: (e: string) => void }) {
                 key={s.name}
                 server={s}
                 onOpen={() => setEditing({ name: s.name })}
+                onExposure={(exposure) =>
+                  act(() => api.setMcpServerExposure(s.name, exposure))
+                }
                 onToggle={() =>
                   act(() =>
                     api.saveMcpServer(s.name, { ...s.entry, disabled: !s.disabled }, s.name),
@@ -226,6 +236,14 @@ export function McpPanel({ onError }: { onError: (e: string) => void }) {
           </ul>
         )}
       </section>
+
+      {view.lazy && (
+        <LazyToolBudget
+          lazy={view.lazy}
+          autoEnableCodemode={view.autoEnableCodemode !== false}
+          onSave={(payload) => act(() => api.saveMcpLazy(payload))}
+        />
+      )}
 
       <GlobalSettings
         settings={view.settings}
@@ -250,14 +268,124 @@ export function McpPanel({ onError }: { onError: (e: string) => void }) {
   );
 }
 
+function LazyToolBudget({
+  lazy,
+  autoEnableCodemode,
+  onSave,
+}: {
+  lazy: LazyToolConfig;
+  autoEnableCodemode: boolean;
+  onSave: (payload: {
+    limits: { tokens: number; tools: number };
+    autoEnableCodemode: boolean;
+  }) => Promise<void>;
+}) {
+  const [tokens, setTokens] = useState(String(lazy.limits.tokens));
+  const [tools, setTools] = useState(String(lazy.limits.tools));
+  const [autoCode, setAutoCode] = useState(autoEnableCodemode);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setTokens(String(lazy.limits.tokens));
+    setTools(String(lazy.limits.tools));
+    setAutoCode(autoEnableCodemode);
+  }, [lazy.limits.tokens, lazy.limits.tools, autoEnableCodemode]);
+
+  const dirty =
+    Number(tokens) !== lazy.limits.tokens ||
+    Number(tools) !== lazy.limits.tools ||
+    autoCode !== autoEnableCodemode;
+
+  return (
+    <section className="mb-6 rounded-xl border border-line bg-raised/40 p-3.5">
+      <div className="mb-2">
+        <h3 className="text-xs font-semibold uppercase tracking-wider text-fg-subtle">
+          Lazy Tool Discovery (<code className="font-mono normal-case">tool_search</code>)
+        </h3>
+        <p className="mt-0.5 text-xs text-fg-faint">
+          Set servers to <strong>Deferred</strong> above to keep their schemas out of the initial
+          prompt and discover them on demand via <code>tool_search</code>, or use{" "}
+          <strong>Codemode</strong> for scripted batch calls.
+        </p>
+      </div>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className="block">
+          <span className="text-[11px] text-fg-muted">Direct tool token budget (0 = unlimited)</span>
+          <input
+            type="number"
+            min={0}
+            max={200000}
+            step={500}
+            value={tokens}
+            onChange={(e) => setTokens(e.target.value)}
+            className={`${inputCls} mt-1 font-mono text-xs`}
+          />
+        </label>
+        <label className="block">
+          <span className="text-[11px] text-fg-muted">Max direct tools (0 = unlimited)</span>
+          <input
+            type="number"
+            min={0}
+            max={500}
+            value={tools}
+            onChange={(e) => setTools(e.target.value)}
+            className={`${inputCls} mt-1 font-mono text-xs`}
+          />
+        </label>
+      </div>
+      <label className="mt-3 flex cursor-pointer items-center gap-2 text-xs text-fg-muted">
+        <input
+          type="checkbox"
+          className="accent-accent"
+          checked={autoCode}
+          onChange={(e) => setAutoCode(e.target.checked)}
+        />
+        <span>Auto-enable codemode when MCP servers use codemode exposure</span>
+      </label>
+      <div className="mt-3 flex items-center gap-2">
+        <button
+          type="button"
+          disabled={!dirty || saving}
+          onClick={async () => {
+            setSaving(true);
+            try {
+              await onSave({
+                limits: {
+                  tokens: Math.max(0, Number(tokens) || 0),
+                  tools: Math.max(0, Number(tools) || 0),
+                },
+                autoEnableCodemode: autoCode,
+              });
+            } finally {
+              setSaving(false);
+            }
+          }}
+          className={primaryCls}
+        >
+          {saving ? "Saving…" : "Save discovery settings"}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+const EXPOSURE_OPTIONS: { value: McpExposure; label: string }[] = [
+  { value: "deferred", label: "Deferred (tool_search)" },
+  { value: "codemode", label: "Codemode" },
+  { value: "direct", label: "Direct" },
+  { value: "hidden", label: "Hidden" },
+];
+
 function ServerRow({
   server,
   onOpen,
+  onExposure,
   onToggle,
   onDelete,
 }: {
   server: McpServerView;
   onOpen: () => void;
+  onExposure: (exposure: McpExposure) => void;
   onToggle: () => void;
   onDelete: () => void;
 }) {
@@ -272,7 +400,7 @@ function ServerRow({
           : "No transport configured";
 
   return (
-    <li className="group flex items-center gap-3 rounded-xl border border-line bg-raised/40 px-3 py-2.5">
+    <li className="group flex flex-wrap items-center gap-2 rounded-xl border border-line bg-raised/40 px-3 py-2.5">
       {server.transport === "http" ? (
         <LuGlobe className="h-4 w-4 shrink-0 text-fg-faint" />
       ) : (
@@ -285,6 +413,19 @@ function ServerRow({
         </p>
         <p className="truncate font-mono text-xs text-fg-faint">{summary}</p>
       </button>
+      <select
+        aria-label={`Tool exposure for ${server.name}`}
+        title="How this server's tools are exposed to models"
+        value={server.exposure ?? "codemode"}
+        onChange={(ev) => onExposure(ev.target.value as McpExposure)}
+        className="rounded-lg border border-line bg-surface px-2 py-1 text-[11px] text-fg-muted outline-none focus:border-accent/60"
+      >
+        {EXPOSURE_OPTIONS.map((opt) => (
+          <option key={opt.value} value={opt.value} className="bg-surface text-fg">
+            {opt.label}
+          </option>
+        ))}
+      </select>
       <label className="flex shrink-0 cursor-pointer items-center gap-1.5 text-xs text-fg-subtle">
         <input
           type="checkbox"

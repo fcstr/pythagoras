@@ -84,6 +84,16 @@ from .session_manager import SessionEditError, sessions
 from .routine_supervisor import routine_supervisor
 from .slug import is_valid_slug, slugify
 from .subagents import subagents
+from .tool_lazy import (
+    build_lean_skills_prompt,
+    delete_model_context_window,
+    effective_context_window,
+    get_context_window_config,
+    get_lean_context,
+    set_default_context_window,
+    set_lean_context,
+    set_model_context_window,
+)
 
 # WORKSPACE_ROOT is the new name; WORKSPACES_DIR still works for existing deploys.
 WORKSPACE_ROOT = os.path.abspath(
@@ -161,6 +171,7 @@ def build_app(web_dist: Optional[str] = None) -> App:
         # `stored` and `defaults` are separated so the UI can show an empty
         # field with the inherited value as a placeholder, instead of
         # pre-filling it and turning the next Save into a permanent pin.
+        _, lean_stats = build_lean_skills_prompt()
         return {
             "settings": get_settings(),
             "stored": get_stored_settings(),
@@ -170,6 +181,9 @@ def build_app(web_dist: Optional[str] = None) -> App:
             # the UI can say which file a value lives in.
             "compaction": read_compaction_settings(),
             "compactionDefaults": COMPACTION_DEFAULTS,
+            "leanContext": get_lean_context(),
+            "leanStats": lean_stats,
+            "contextWindows": get_context_window_config(),
             "executor": EXECUTOR_KIND,
             "workspaceRoot": WORKSPACE_ROOT,
         }
@@ -203,6 +217,15 @@ def build_app(web_dist: Optional[str] = None) -> App:
             if tokens < 1000 or tokens > 500_000:
                 return error_response(400, "Keep recent must be between 1,000 and 500,000 tokens")
 
+        if isinstance(body.get("leanContext"), bool):
+            set_lean_context(body["leanContext"])
+
+        if "defaultContextWindow" in body:
+            try:
+                set_default_context_window(body.get("defaultContextWindow"))
+            except ValueError as e:
+                return error_response(400, str(e))
+
         settings = set_settings(patch)
 
         # Compaction lives in pi's file rather than the portal's, because pi is
@@ -217,9 +240,13 @@ def build_app(web_dist: Optional[str] = None) -> App:
         # on. Compaction is pushed into open sessions as well — the session you
         # are looking at when you change it is the one you meant it for.
         refreshed = sessions.refresh_settings() if tokens is not None else 0
+        _, lean_stats = build_lean_skills_prompt()
         return {
             "settings": settings,
             "compaction": compaction,
+            "leanContext": get_lean_context(),
+            "leanStats": lean_stats,
+            "contextWindows": get_context_window_config(),
             "refreshed": refreshed,
             "note": (
                 f"Compaction applied to {refreshed} open session{'s' if refreshed != 1 else ''}. Model and effort apply to newly started sessions."
@@ -227,6 +254,39 @@ def build_app(web_dist: Optional[str] = None) -> App:
                 else "Applies to newly started sessions"
             ),
         }
+
+    @app.get("/api/context-windows")
+    def context_windows_get(req):
+        return get_context_window_config()
+
+    @app.put("/api/context-windows")
+    def context_windows_put(req):
+        body = req.json or {}
+        if "defaultContextWindow" in body and "model" not in body:
+            try:
+                set_default_context_window(body.get("defaultContextWindow"))
+                return get_context_window_config()
+            except ValueError as e:
+                return error_response(400, str(e))
+        model = body.get("model")
+        if not isinstance(model, str) or not model.strip():
+            return error_response(400, "model required")
+        try:
+            cfg = set_model_context_window(model, body.get("contextWindow"))
+            sessions.refresh_settings()
+            return cfg
+        except ValueError as e:
+            return error_response(400, str(e))
+
+    @app.delete("/api/context-windows")
+    def context_windows_delete(req):
+        raw = req.query.get("model")
+        model = (raw[0] if isinstance(raw, list) else (raw or "")).strip()
+        if not model:
+            return error_response(400, "model query param required")
+        cfg = delete_model_context_window(model)
+        sessions.refresh_settings()
+        return cfg
 
     # --- workspaces ---
 
@@ -689,6 +749,30 @@ def build_app(web_dist: Optional[str] = None) -> App:
             "models": {"models": []},
         }
 
+    def _apply_context_window_override(state: Any, stats: Any) -> Any:
+        if not isinstance(stats, dict):
+            return stats
+        usage = stats.get("contextUsage")
+        if not isinstance(usage, dict):
+            return stats
+        model_obj = (state or {}).get("model") if isinstance(state, dict) else None
+        prov = model_obj.get("provider") if isinstance(model_obj, dict) else None
+        mid = model_obj.get("id") if isinstance(model_obj, dict) else None
+        reported = usage.get("contextWindow")
+        eff = effective_context_window(prov, mid, reported if isinstance(reported, (int, float)) else None)
+        if not eff:
+            return stats
+        used = usage.get("tokens")
+        pct = round((used / eff) * 100, 1) if isinstance(used, (int, float)) and eff > 0 else usage.get("percent")
+        return {
+            **stats,
+            "contextUsage": {
+                **usage,
+                "contextWindow": eff,
+                "percent": pct,
+            },
+        }
+
     @app.get("/api/sessions/:id/config")
     def session_config_get(req):
         session = get_session(req.params["id"])
@@ -698,12 +782,14 @@ def build_app(web_dist: Optional[str] = None) -> App:
             return _offline_config(session)
         try:
             client = sessions.client(session["id"])
+            state = client.get_state()
+            stats = _apply_context_window_override(state, client.get_stats())
             return {
                 "live": True,
-                "state": client.get_state(),
+                "state": state,
                 "thinking": {"levels": client.get_thinking_levels()},
                 "models": {"models": client.get_models()},
-                "stats": client.get_stats(),
+                "stats": stats,
             }
         except Exception as e:
             return _err(e)
@@ -720,12 +806,14 @@ def build_app(web_dist: Optional[str] = None) -> App:
             return error_response(404, "Not found")
         try:
             client = sessions.client(session["id"])
+            state = client.get_state()
+            stats = _apply_context_window_override(state, client.get_stats())
             return {
                 "live": True,
-                "state": client.get_state(),
+                "state": state,
                 "thinking": {"levels": client.get_thinking_levels()},
                 "models": {"models": client.get_models()},
-                "stats": client.get_stats(),
+                "stats": stats,
             }
         except FileNotFoundError:
             return _offline_config(session)
