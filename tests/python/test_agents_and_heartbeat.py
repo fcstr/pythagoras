@@ -79,11 +79,19 @@ class HeartbeatUnitTestCase(unittest.TestCase):
             self.assertIn("--append-system-prompt", args)
             self.assertIn(os.path.join(tmp, "SOUL.md"), args)
             self.assertIn("--tools", args)
-            self.assertIn("read,grep,find,ls", args)
+            self.assertIn("read,grep,find,ls,note_activity", args)
             self.assertIn("-e", args)
             self.assertTrue(any(a.endswith("heartbeat-note.mjs") for a in args))
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_internal_token_persists_across_reloads(self) -> None:
+        from pythagoras import api_agents
+
+        tok1 = api_agents._load_or_create_internal_token()
+        tok2 = api_agents._load_or_create_internal_token()
+        self.assertEqual(tok1, tok2)
+        self.assertGreaterEqual(len(tok1), 32)
 
     def test_routine_timeout_env_and_override(self) -> None:
         with mock.patch.dict(os.environ, {"ROUTINE_RUN_TIMEOUT_MIN": "25"}):
@@ -418,6 +426,51 @@ class MultiAgentApiTestCase(unittest.TestCase):
         status, _ = self._request("DELETE", f"/api/agents/{aid}?deleteFolder=1", headers=auth)
         self.assertEqual(status, 200)
         self._request("DELETE", f"/api/routines/{routine['id']}", headers=auth)
+
+    def test_agent_sessions_includes_task_chats_and_excludes_children(self) -> None:
+        from pythagoras.child_chats import create_child_chat
+
+        auth = self._auth()
+        status, agent = self._request("POST", "/api/agents", {"name": "Researcher"}, headers=auth)
+        self.assertEqual(status, 200, agent)
+        aid = agent["id"]
+
+        # Create a sidebar task chat + a direct browser agent conversation + a child subagent chat.
+        status, task_chat = self._request(
+            "POST",
+            "/api/sessions",
+            {"title": "Sidebar task chat", "agentId": aid},
+            headers=auth,
+        )
+        self.assertEqual(status, 200, task_chat)
+        status, direct_chat = self._request(
+            "POST",
+            f"/api/agents/{aid}/sessions",
+            {"title": "Direct agent chat"},
+            headers=auth,
+        )
+        self.assertEqual(status, 200, direct_chat)
+        child = create_child_chat(parent_id=task_chat["id"], title="Worker child", listed=True)
+
+        # GET /api/agents/:id/sessions includes both top-level task & agent chats, not the child chat.
+        status, listed = self._request("GET", f"/api/agents/{aid}/sessions", headers=auth)
+        self.assertEqual(status, 200, listed)
+        ids = {s["id"] for s in listed["sessions"]}
+        self.assertIn(task_chat["id"], ids)
+        self.assertIn(direct_chat["id"], ids)
+        self.assertNotIn(child["id"], ids)
+        self.assertEqual(listed["agent"]["chats"], len(listed["sessions"]))
+
+        # GET /api/agents count matches GET /api/agents/:id/sessions length.
+        status, all_agents = self._request("GET", "/api/agents", headers=auth)
+        self.assertEqual(status, 200)
+        matched = next(a for a in all_agents["agents"] if a["id"] == aid)
+        self.assertEqual(matched["chats"], len(listed["sessions"]))
+
+        # Clean up.
+        self._request("DELETE", f"/api/sessions/{task_chat['id']}", headers=auth)
+        self._request("DELETE", f"/api/sessions/{direct_chat['id']}", headers=auth)
+        self._request("DELETE", f"/api/agents/{aid}?deleteFolder=1", headers=auth)
 
 
 if __name__ == "__main__":

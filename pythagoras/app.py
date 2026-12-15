@@ -58,7 +58,7 @@ from .db import (
     get_setting_defaults,
     get_settings,
     get_stored_settings,
-    list_agent_sessions,
+    list_all_sessions,
     list_sessions,
     replay_start,
     set_settings,
@@ -286,13 +286,18 @@ def build_app(web_dist: Optional[str] = None) -> App:
 
     @app.get("/api/agent/sessions")
     def agent_sessions_get(req):
-        """Conversations reached through a channel. Each is a real session —
-        same transcript, same replay, same model handling — so the Agent tab
-        opens them with the ordinary chat view."""
+        """Conversations reached through a channel or top-level sidebar chat.
+        Each is a real session — same transcript, same replay, same model
+        handling — so the Agent tab opens them with the ordinary chat view."""
         channels = get_db().execute("SELECT id, slug, name, kind FROM channels").fetchall()
         by_slug = {c[1]: {"id": c[0], "slug": c[1], "name": c[2], "kind": c[3]} for c in channels}
         out = []
-        for s in list_agent_sessions():
+        for s in list_all_sessions():
+            kind = s.get("kind")
+            if kind not in ("agent", "task") or s.get("parent_id"):
+                continue
+            if kind == "task" and not s.get("listed", 1):
+                continue
             slug = s.get("channel_slug")
             channel = None
             if slug:
@@ -902,6 +907,8 @@ def build_app(web_dist: Optional[str] = None) -> App:
 
         def static_or_spa(req):
             # Anything that is not /api gets the SPA; real files are served as-is.
+            if req.path == "/api" or req.path.startswith("/api/"):
+                return error_response(404, "Not found")
             rel = req.path.lstrip("/")
             candidate = os.path.abspath(os.path.join(web_dist, rel))
             if rel and candidate.startswith(os.path.abspath(web_dist) + os.sep) and os.path.isfile(candidate):

@@ -237,8 +237,8 @@ export interface ActivityNote {
 
 /** A conversation that reached the agent through a channel. */
 export interface AgentSession extends Session {
-  /** The package-supplied conversation key, prefixed with the channel id. */
-  channel_key: string;
+  /** The package-supplied conversation key, prefixed with the channel id (null for sidebar task chats). */
+  channel_key: string | null;
   channel: { slug: string; name: string; kind: string | null; present: boolean } | null;
 }
 

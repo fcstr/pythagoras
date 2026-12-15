@@ -33,6 +33,7 @@ const STATUS_STYLE: Record<SessionStatus, string> = {
 };
 
 const BROWSER = "browser";
+const WORKSPACE = "__workspace__";
 type AgentTab = "conversations" | "files" | "heartbeat";
 
 export function AgentPage({
@@ -113,12 +114,17 @@ export function AgentPage({
       { name: string; kind: string | null; present: boolean; items: AgentSession[] }
     >();
     for (const s of sessions) {
-      const key = s.channel?.slug ?? "none";
+      const isTask = s.kind === "task" && !s.channel;
+      const key = isTask ? WORKSPACE : (s.channel?.slug ?? "none");
       if (!out.has(key)) {
         out.set(key, {
-          name: key === BROWSER ? "Here, in the portal" : (s.channel?.name ?? "No channel"),
-          kind: s.channel?.kind ?? null,
-          present: key === BROWSER ? true : (s.channel?.present ?? false),
+          name: isTask
+            ? "Workspace & home chats"
+            : key === BROWSER
+              ? "Here, in the portal"
+              : (s.channel?.name ?? "No channel"),
+          kind: isTask ? null : (s.channel?.kind ?? null),
+          present: isTask || key === BROWSER ? true : (s.channel?.present ?? false),
           items: [],
         });
       }
@@ -407,11 +413,13 @@ export function AgentPage({
                       <div className="flex items-center gap-2 px-1">
                         {id === BROWSER ? (
                           <LuMonitor className="h-3.5 w-3.5 shrink-0 text-fg-faint" />
+                        ) : id === WORKSPACE ? (
+                          <LuFolder className="h-3.5 w-3.5 shrink-0 text-fg-faint" />
                         ) : (
                           <LuRadio className="h-3.5 w-3.5 shrink-0 text-fg-faint" />
                         )}
                         <h3 className="truncate text-xs font-medium text-fg-muted">{group.name}</h3>
-                        {group.kind && id !== BROWSER && (
+                        {group.kind && id !== BROWSER && id !== WORKSPACE && (
                           <span className="shrink-0 rounded bg-fg/5 px-1.5 py-0.5 text-[10px] text-fg-subtle">
                             {group.kind}
                           </span>
@@ -443,7 +451,7 @@ export function AgentPage({
                               <div className="min-w-0 flex-1">
                                 <p className="truncate text-sm text-fg">{s.title}</p>
                                 <p className="truncate font-mono text-[10px] text-fg-faint">
-                                  {s.channel_key}
+                                  {s.channel_key || s.workspace}
                                 </p>
                               </div>
                               <LuMessageSquare className="h-3.5 w-3.5 shrink-0 text-fg-faint" />

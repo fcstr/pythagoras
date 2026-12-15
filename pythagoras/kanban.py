@@ -475,7 +475,7 @@ def create_board(
         pos_row = d.execute("SELECT COALESCE(MAX(position), -1) + 1 FROM kanban_boards").fetchone()
         board_pos = int(pos_row[0]) if pos_row else 0
 
-        d.execute("BEGIN")
+        d.execute("BEGIN IMMEDIATE")
         try:
             d.execute(
                 "INSERT INTO kanban_boards (id, name, description, workspace, version, position, created_at, updated_at) "
@@ -548,7 +548,7 @@ def delete_board(board_ref: str) -> dict[str, Any]:
         d = get_db()
         board_row = _resolve_board_row(d, board_ref)
         bid = board_row["id"]
-        d.execute("BEGIN")
+        d.execute("BEGIN IMMEDIATE")
         try:
             d.execute("DELETE FROM kanban_cards WHERE board_id = ?", (bid,))
             d.execute("DELETE FROM kanban_columns WHERE board_id = ?", (bid,))
@@ -593,7 +593,7 @@ def add_column(
         ordered = [c["id"] for c in cols]
         ordered.insert(insert_at, col_id)
 
-        d.execute("BEGIN")
+        d.execute("BEGIN IMMEDIATE")
         try:
             d.execute(
                 "INSERT INTO kanban_columns (id, board_id, name, position) VALUES (?, ?, ?, ?)",
@@ -635,7 +635,7 @@ def update_column(
             (bid,),
         ))
 
-        d.execute("BEGIN")
+        d.execute("BEGIN IMMEDIATE")
         try:
             if name is not None:
                 clean_name = _clean_text(name, "name", max_len=80, required=True)
@@ -687,7 +687,7 @@ def delete_column(board_ref: str, col_ref: str, *, move_to: Optional[str] = None
             if target_col["id"] == col["id"]:
                 raise KanbanError("moveTo must be a different column", 400)
 
-        d.execute("BEGIN")
+        d.execute("BEGIN IMMEDIATE")
         try:
             if cards_in_col and target_col:
                 target_active = _active_card_ids(d, bid, target_col["id"])
@@ -760,7 +760,7 @@ def add_card(
         }]
         clean_sid = session_id.strip() if isinstance(session_id, str) and session_id.strip() else None
 
-        d.execute("BEGIN")
+        d.execute("BEGIN IMMEDIATE")
         try:
             d.execute(
                 "INSERT INTO kanban_cards "
@@ -927,7 +927,7 @@ def update_card(
         updates["updated_at"] = now
         updates["activity"] = json.dumps(act)
 
-        d.execute("BEGIN")
+        d.execute("BEGIN IMMEDIATE")
         try:
             sets = [f"{k} = ?" for k in updates]
             vals = [*updates.values(), cid]
@@ -991,7 +991,7 @@ def move_card(
             entry["note"] = clean_note
         act = _append_activity(act, entry)
 
-        d.execute("BEGIN")
+        d.execute("BEGIN IMMEDIATE")
         try:
             if from_col["id"] == to_col["id"]:
                 ordered = [x for x in _active_card_ids(d, bid, to_col["id"]) if x != cid]
@@ -1050,7 +1050,7 @@ def delete_card(card_id: str) -> dict[str, Any]:
         bid = board_row["id"]
         cid = card_row["id"]
         col_id = card_row["column_id"]
-        d.execute("BEGIN")
+        d.execute("BEGIN IMMEDIATE")
         try:
             d.execute("DELETE FROM kanban_cards WHERE id = ?", (cid,))
             ordered = _active_card_ids(d, bid, col_id)

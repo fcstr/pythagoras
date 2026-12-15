@@ -25,7 +25,7 @@ from .chat_modes import (
 from .db import get_session, update_session
 from .httpd import App, Response, error_response
 from .session_manager import sessions
-from .user_questions import user_questions
+from .user_questions import DEFAULT_WAIT_CHUNK_SEC, _MAX_WAIT_CHUNK_SEC, user_questions
 
 
 def _failed(e: Exception) -> Response:
@@ -60,6 +60,65 @@ def internal_modes_routes(app: App) -> None:
             )
         except Exception as e:
             return error_response(400, str(e))
+
+    @app.post("/api/internal/questions/start")
+    def internal_question_start(req):
+        if not _check_internal(req):
+            return error_response(401, "Unauthorized")
+        body = req.json or {}
+        session_id = body.get("sessionId")
+        if not isinstance(session_id, str) or not session_id.strip():
+            return error_response(400, "sessionId required")
+        kwargs: dict[str, Any] = {
+            "session_id": session_id.strip(),
+            "question": body.get("question") or "",
+            "options": body.get("options") if isinstance(body.get("options"), list) else None,
+            "allow_custom": True if body.get("allowCustom") is None else bool(body.get("allowCustom")),
+            "multiple": bool(body.get("multiple")),
+        }
+        if isinstance(body.get("timeoutSec"), (int, float)) and body["timeoutSec"] > 0:
+            kwargs["timeout_sec"] = float(body["timeoutSec"])
+        try:
+            return user_questions.start(**kwargs)
+        except Exception as e:
+            return error_response(400, str(e))
+
+    @app.post("/api/internal/questions/wait")
+    def internal_question_wait(req):
+        if not _check_internal(req):
+            return error_response(401, "Unauthorized")
+        body = req.json or {}
+        session_id = body.get("sessionId")
+        question_id = body.get("questionId")
+        if not isinstance(session_id, str) or not session_id.strip():
+            return error_response(400, "sessionId required")
+        if not isinstance(question_id, str) or not question_id.strip():
+            return error_response(400, "questionId required")
+        raw_wait = body.get("waitSec")
+        wait_sec = (
+            max(0.05, min(float(raw_wait), _MAX_WAIT_CHUNK_SEC))
+            if isinstance(raw_wait, (int, float))
+            else DEFAULT_WAIT_CHUNK_SEC
+        )
+        res = user_questions.wait(session_id.strip(), question_id.strip(), wait_sec=wait_sec)
+        if res is None:
+            return error_response(404, "Question not found or already resolved")
+        return res
+
+    @app.post("/api/internal/questions/cancel")
+    def internal_question_cancel(req):
+        if not _check_internal(req):
+            return error_response(401, "Unauthorized")
+        body = req.json or {}
+        session_id = body.get("sessionId")
+        question_id = body.get("questionId")
+        if not isinstance(session_id, str) or not session_id.strip():
+            return error_response(400, "sessionId required")
+        if not isinstance(question_id, str) or not question_id.strip():
+            return error_response(400, "questionId required")
+        reason = body.get("reason") if isinstance(body.get("reason"), str) else "Cancelled"
+        cancelled = user_questions.cancel(session_id.strip(), question_id.strip(), reason=reason)
+        return {"ok": True, "cancelled": cancelled}
 
     @app.post("/api/internal/history")
     def internal_history_post(req):

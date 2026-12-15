@@ -272,15 +272,26 @@ export function ComposerBar({
 
   useEffect(() => {
     if (!open) return;
+    const close = () => {
+      setOpen(null);
+      setShowAll(false);
+      setFilter("");
+    };
     const onDown = (e: MouseEvent) => {
-      if (!ref.current?.contains(e.target as Node)) {
-        setOpen(null);
-        setShowAll(false);
-        setFilter("");
+      if (!ref.current?.contains(e.target as Node)) close();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        close();
       }
     };
     document.addEventListener("mousedown", onDown);
-    return () => document.removeEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
   }, [open]);
 
   const models = cfg.models.models ?? [];

@@ -249,7 +249,11 @@ class SubagentManager:
                 parent = get_session(run.parent_id)
                 if parent:
                     try:
-                        sessions.prompt(run.parent_id, self._format_parent_callback(run))
+                        sessions.prompt(
+                            run.parent_id,
+                            self._format_parent_callback(run),
+                            {"streamingBehavior": "followUp"},
+                        )
                     except Exception:
                         pass
 
@@ -307,7 +311,7 @@ class SubagentManager:
                 existing_run = self._runs.get(cid)
                 is_active = bool(existing_run and existing_run.status in ("queued", "running"))
             if is_active or sessions.is_busy(cid):
-                sessions.prompt(cid, clean_task)
+                sessions.prompt(cid, clean_task, {"streamingBehavior": "steer"})
                 return {
                     "id": cid,
                     "title": child["title"],
