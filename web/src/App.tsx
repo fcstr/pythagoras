@@ -15,6 +15,7 @@ import { RoutinesPage } from "./components/RoutinesPage";
 import { AuditPage } from "./components/AuditPanel";
 import { BrowserPage } from "./components/BrowserPage";
 import { ThemeSwitcher } from "./components/ThemeSwitcher";
+import { UpdateToast } from "./components/UpdateToast";
 import { usePlaces } from "./use-session-folders";
 
 // Legacy routes ("session", "global") still resolve — old links stay valid.
@@ -160,10 +161,17 @@ function Shell({
 
     let cancelled = false;
     let seq = 0;
+    let hadError = false;
     const connect = () => {
       if (cancelled) return;
       const es = new EventSource(`/api/sessions/${sessionId}/events?since=${seq}`);
       esRef.current = es;
+      es.onopen = () => {
+        if (hadError) {
+          hadError = false;
+          window.dispatchEvent(new Event("pythagoras-reconnected"));
+        }
+      };
       es.addEventListener("live-reset", () => setEvents(resetLiveEvents));
       es.onmessage = (m) => {
         const ev: PortalEvent = JSON.parse(m.data);
@@ -215,6 +223,7 @@ function Shell({
         });
       });
       es.onerror = () => {
+        hadError = true;
         es.close();
         setTimeout(connect, 2000);
       };
@@ -418,6 +427,12 @@ function Shell({
           onClose={() => navigate(active ? `/s/${active.id}` : "/")}
         />
       )}
+
+      <UpdateToast
+        onOpenUpdates={() =>
+          navigate(active ? `/s/${active.id}/settings/updates` : "/settings/updates")
+        }
+      />
     </div>
   );
 }

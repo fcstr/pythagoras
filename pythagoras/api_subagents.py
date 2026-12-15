@@ -9,6 +9,7 @@ from .agents import list_agents
 from .api_agents import INTERNAL_TOKEN
 from .child_chats import ChildChatError
 from .httpd import App, Response, error_response
+from .session_manager import sessions
 from .subagents import subagents
 
 
@@ -78,7 +79,31 @@ def internal_subagent_routes(app: App) -> None:
                         for a in list_agents()
                     ]
                 }
-            return error_response(400, 'action must be "list", "stop", or "agents"')
+            if action == "models":
+                raw_models: list[dict[str, Any]] = []
+                try:
+                    raw_models = sessions.client(parent_id.strip()).get_models() or []
+                except Exception:
+                    raw_models = []
+                out_models: list[dict[str, Any]] = []
+                for m in raw_models:
+                    if not isinstance(m, dict):
+                        continue
+                    prov = str(m.get("provider") or "").strip()
+                    mid = str(m.get("id") or "").strip()
+                    if not mid:
+                        continue
+                    spec = f"{prov}/{mid}" if prov else mid
+                    out_models.append({
+                        "spec": spec,
+                        "provider": prov,
+                        "id": mid,
+                        "name": str(m.get("name") or mid),
+                        "reasoning": bool(m.get("reasoning")),
+                        "contextWindow": m.get("contextWindow"),
+                    })
+                return {"models": out_models}
+            return error_response(400, 'action must be "list", "stop", "agents", or "models"')
         except Exception as e:
             return _failed(e)
 

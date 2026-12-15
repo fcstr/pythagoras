@@ -1286,6 +1286,11 @@ export const api = {
       method: "POST",
       body: JSON.stringify(tag ? { tag } : {}),
     }),
+  restartRunner: (force = false) =>
+    json<{ ok: true; status: UpdaterStatus }>("/api/updater/restart-runner", {
+      method: "POST",
+      body: JSON.stringify({ force }),
+    }),
 };
 
 export interface PiModel {
@@ -1557,8 +1562,11 @@ export interface UpdaterStatus {
   updateAvailable: boolean;
   availableTags: string[];
   runnerConnected: boolean;
+  runnerVersion?: string | null;
+  runnerOutdated?: boolean;
   liveUpdateSafe: boolean;
   activeSessions: number;
+  busySessions?: number;
   lastCheckedAt: string | null;
   lastError: string | null;
   progress: string[];

@@ -339,6 +339,26 @@ class SubagentsApiTestCase(unittest.TestCase):
             for _, _, opts in parent_callbacks:
                 self.assertEqual(opts, {"streamingBehavior": "followUp"})
 
+        # Internal subagents action="models" returns provider/modelId entries for swarm delegation.
+        class _ModelClient:
+            def get_models(self):
+                return [
+                    {"provider": "google-ai-ultra", "id": "gemini-4-hydrogen", "name": "Gemini 4 Hydrogen", "contextWindow": 1000000, "reasoning": True},
+                    {"provider": "llama-server=http://10.0.0.157:8080", "id": "qwen4-35b", "name": "qwen4-35b"},
+                ]
+
+        with mock.patch("pythagoras.api_subagents.sessions.client", return_value=_ModelClient()):
+            status, mdata = self._request(
+                "POST",
+                "/api/internal/subagents/manage",
+                {"parentId": pid, "action": "models"},
+                headers={"X-Pythagoras-Internal": INTERNAL_TOKEN},
+            )
+            self.assertEqual(status, 200)
+            specs = [m["spec"] for m in mdata["models"]]
+            self.assertIn("google-ai-ultra/gemini-4-hydrogen", specs)
+            self.assertIn("llama-server=http://10.0.0.157:8080/qwen4-35b", specs)
+
         self._request("DELETE", f"/api/sessions/{pid}", headers=auth)
 
 

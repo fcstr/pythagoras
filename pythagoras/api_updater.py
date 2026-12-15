@@ -45,3 +45,18 @@ def updater_routes(app: App, service: Optional[Updater] = None) -> None:
             return error_response(409, str(e))
         except Exception as e:
             return error_response(500, str(e))
+
+    @app.post("/api/updater/restart-runner")
+    def updater_restart_runner(req):
+        body = req.json or {}
+        force = bool(body.get("force")) if isinstance(body, dict) else False
+        mgr = svc._sessions
+        if not mgr or not hasattr(mgr, "restart_runner"):
+            return error_response(400, "Runner restart is not supported")
+        try:
+            res = mgr.restart_runner(force=force)
+            return {**res, "status": svc.status()}
+        except RuntimeError as e:
+            return error_response(409, str(e))
+        except Exception as e:
+            return error_response(500, str(e))

@@ -331,6 +331,23 @@ def _pi_env(opts: Optional[dict] = None) -> dict:
     return env
 
 
+def build_host_launch_spec(opts: dict, session_root: str) -> dict:
+    """Compute the exact `pi` argv and environment on the portal side.
+
+    Sent to `pythagoras.runner` inside `launch_opts["launchSpec"]` so that even
+    if the persistent runner daemon predates a live web-portal update, newly
+    launched sessions still receive the updated portal's extensions, flags, and
+    environment variables immediately.
+    """
+    session_dir = os.path.join(session_root, opts["sessionId"])
+    return {
+        "bin": resolve_pi_bin(),
+        "args": _pi_args(opts, session_dir, host=True),
+        "env": _pi_env(opts),
+        "cwd": opts["workspacePath"],
+    }
+
+
 class HostExecutor:
     kind = "host"
 
@@ -340,10 +357,24 @@ class HostExecutor:
     def launch(self, opts: dict) -> PiRpcClient:
         session_dir = os.path.join(self._session_root, opts["sessionId"])
         os.makedirs(session_dir, exist_ok=True)
+        spec = opts.get("launchSpec")
+        if (
+            isinstance(spec, dict)
+            and isinstance(spec.get("args"), list)
+            and isinstance(spec.get("env"), dict)
+        ):
+            pi_bin = str(spec.get("bin") or resolve_pi_bin())
+            argv = [pi_bin, *[str(a) for a in spec["args"]]]
+            env = {str(k): str(v) for k, v in spec["env"].items()}
+            cwd = str(spec.get("cwd") or opts["workspacePath"])
+        else:
+            argv = [resolve_pi_bin(), *_pi_args(opts, session_dir, host=True)]
+            env = _pi_env(opts)
+            cwd = opts["workspacePath"]
         child = subprocess.Popen(
-            [resolve_pi_bin(), *_pi_args(opts, session_dir, host=True)],
-            cwd=opts["workspacePath"],
-            env=_pi_env(opts),
+            argv,
+            cwd=cwd,
+            env=env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

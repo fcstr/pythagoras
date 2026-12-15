@@ -158,6 +158,47 @@ class RunnerClient:
     def ping(self) -> dict:
         return self.request({"cmd": "ping"}, timeout=3.0)
 
+    def shutdown_daemon(self, wait_timeout: float = 5.0) -> bool:
+        """Stop the persistent runner daemon cleanly so a fresh one can be spawned.
+
+        Uses the `shutdown` RPC command when supported; falls back to SIGTERM on
+        the PID reported by `ping` so pre-v0.1.9 daemons can also be recycled.
+        """
+        pid: Optional[int] = None
+        try:
+            info = self.ping()
+            raw_pid = info.get("pid")
+            if isinstance(raw_pid, int) and raw_pid > 1:
+                pid = raw_pid
+        except PiError:
+            return not is_socket_alive(self.socket_path, timeout=0.3)
+
+        stopped_via_rpc = False
+        try:
+            res = self.request({"cmd": "shutdown"}, timeout=3.0)
+            stopped_via_rpc = bool(res.get("ok"))
+        except PiError:
+            stopped_via_rpc = False
+
+        if not stopped_via_rpc and pid is not None and pid != os.getpid():
+            import signal as _signal
+
+            try:
+                os.kill(pid, _signal.SIGTERM)
+            except OSError:
+                pass
+
+        deadline = time.monotonic() + wait_timeout
+        while time.monotonic() < deadline:
+            if not is_socket_alive(self.socket_path, timeout=0.2):
+                try:
+                    os.unlink(self.socket_path)
+                except OSError:
+                    pass
+                return True
+            time.sleep(0.05)
+        return not is_socket_alive(self.socket_path, timeout=0.2)
+
     def list_sessions(self) -> list[dict]:
         res = self.request({"cmd": "list"}, timeout=5.0)
         if not res.get("ok"):

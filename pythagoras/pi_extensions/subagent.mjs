@@ -47,11 +47,12 @@ export default function subagentExtension(pi) {
     name: "subagent",
     label: "Subagent",
     description:
-      `Delegate a self-contained task to a subagent running in its own child chat with its own context. ` +
+      `Delegate a self-contained task to a subagent (or fan out a parallel swarm of workers) running in its own child chat with its own context. ` +
       `Optionally pass agentId to delegate to a specific specialist agent (discoverable via subagents action="agents"), ` +
+      `pass model as "provider/modelId" to run on a specific model (discoverable via subagents action="models"), ` +
       `or pass id to steer a running subagent or continue a finished one with its prior history. ` +
       `${modeNote} ${concurrencyNote}`,
-    promptSnippet: "Delegate, steer, or continue a subagent child chat",
+    promptSnippet: "Delegate, steer, or continue a subagent / parallel swarm worker child chat",
     parameters: {
       type: "object",
       properties: {
@@ -77,7 +78,7 @@ export default function subagentExtension(pi) {
         },
         model: {
           type: "string",
-          description: 'Optional model override as "provider/modelId" (omit or "auto" to inherit parent model).',
+          description: 'Optional model override as "provider/modelId" (discoverable via subagents action="models"; omit or "auto" to inherit parent model).',
         },
         background: {
           type: "boolean",
@@ -122,16 +123,17 @@ export default function subagentExtension(pi) {
     name: "subagents",
     label: "Manage subagents",
     description:
-      'Inspect or manage subagents for this chat. Actions: "list" (show child subagents, statuses, and pool slots), ' +
-      '"stop" (cancel/abort a queued or running subagent by id), or "agents" (list available specialist agents you can delegate to).',
-    promptSnippet: "List subagents, stop a subagent, or list available specialist agents",
+      'Inspect or manage subagents / swarm workers for this chat. Actions: "list" (show child subagents, statuses, and pool slots), ' +
+      '"stop" (cancel/abort a queued or running subagent by id), "agents" (list available specialist agents you can delegate to), ' +
+      'or "models" (list available provider/modelId options you can pass to subagent model=...).',
+    promptSnippet: "List subagents, stop a subagent, list specialist agents, or list available models",
     parameters: {
       type: "object",
       properties: {
         action: {
           type: "string",
-          enum: ["list", "stop", "agents"],
-          description: 'Operation to perform: "list", "stop", or "agents".',
+          enum: ["list", "stop", "agents", "models"],
+          description: 'Operation to perform: "list", "stop", "agents", or "models".',
         },
         id: {
           type: "string",
@@ -153,6 +155,18 @@ export default function subagentExtension(pi) {
           text = list.length
             ? list.map((a) => `- ${a.id}: ${a.name}${a.first ? " (default)" : ""}`).join("\n")
             : "No agents found.";
+        } else if (action === "models") {
+          const list = data.models || [];
+          text = list.length
+            ? list
+                .map(
+                  (m) =>
+                    `- ${m.spec}` +
+                    (m.name && m.name !== m.id ? ` (${m.name})` : "") +
+                    (m.contextWindow ? ` [ctx: ${m.contextWindow}]` : ""),
+                )
+                .join("\n")
+            : "No models reported.";
         } else if (action === "stop") {
           text = `Stopped subagent ${data.id} ("${data.title || data.id}").`;
         } else {
