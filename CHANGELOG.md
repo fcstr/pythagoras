@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.8 (2026-12-15)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Other Changes
+* feat: add prompt-injection guard, approvals, and OS-level agent sandbox by @fcstr in https://github.com/fcstr/pythagoras/pull/38
+
+
+**Full Changelog**: https://github.com/fcstr/pythagoras/compare/v0.1.7...v0.1.8
+
 ## 0.1.7 (2026-12-15)
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
