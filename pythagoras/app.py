@@ -52,6 +52,7 @@ from .chat_modes import STANDARD, get_mode
 from .db import (
     create_session,
     delete_session,
+    delete_sessions,
     event_time,
     events_before,
     events_since,
@@ -79,7 +80,7 @@ from .pi_settings import (
     write_compaction_settings,
 )
 from .projects import NEW_CHAT_TITLE, is_within, title_from
-from .session_manager import sessions
+from .session_manager import SessionEditError, sessions
 from .routine_supervisor import routine_supervisor
 from .slug import is_valid_slug, slugify
 from .subagents import subagents
@@ -458,6 +459,30 @@ def build_app(web_dist: Optional[str] = None) -> App:
             update_session(session["id"], {"pinned": 1 if pinned else 0})
         return to_api(get_session(session["id"]))
 
+    @app.post("/api/sessions/bulk-delete")
+    def session_bulk_delete(req):
+        body = req.json or {}
+        raw_ids = body.get("ids")
+        if not isinstance(raw_ids, list) or not all(isinstance(x, str) and x.strip() for x in raw_ids):
+            return error_response(400, "ids must be a list of session ids")
+        ids = list(dict.fromkeys(x.strip() for x in raw_ids))
+        if not ids:
+            return {"ok": True, "deleted": []}
+        existing = [sid for sid in ids if get_session(sid)]
+        for sid in existing:
+            subagents.stop_children_of(sid)
+            sessions.stop(sid)
+        deleted_ids = delete_sessions(existing)
+        from .guard import guard as _guard
+
+        for sid in deleted_ids:
+            _guard.forget_taint(sid)
+            try:
+                sessions.remove_files(sid)
+            except Exception:
+                pass
+        return {"ok": True, "deleted": deleted_ids}
+
     @app.delete("/api/sessions/:id")
     def session_delete(req):
         session = get_session(req.params["id"])
@@ -475,6 +500,102 @@ def build_app(web_dist: Optional[str] = None) -> App:
             except Exception:
                 pass
         return {"ok": True}
+
+    # --- editing & deleting messages, and editable prompt queue ---
+
+    def _edit_err(e: Exception) -> Response:
+        if isinstance(e, SessionEditError):
+            status = {"busy": 409, "missing": 404, "empty": 400, "invalid": 400}.get(e.code, 422)
+            return error_response(status, str(e))
+        return _err(e)
+
+    @app.delete("/api/sessions/:id/messages/:seq")
+    def session_message_delete(req):
+        if not get_session(req.params["id"]):
+            return error_response(404, "Not found")
+        try:
+            seq = int(req.params["seq"])
+        except ValueError:
+            return error_response(400, "Invalid message seq")
+        try:
+            return sessions.delete_message(req.params["id"], seq)
+        except Exception as e:
+            return _edit_err(e)
+
+    @app.post("/api/sessions/:id/messages/:seq/edit")
+    def session_message_edit(req):
+        if not get_session(req.params["id"]):
+            return error_response(404, "Not found")
+        try:
+            seq = int(req.params["seq"])
+        except ValueError:
+            return error_response(400, "Invalid message seq")
+        body = req.json or {}
+        message = body.get("message")
+        if not isinstance(message, str):
+            return error_response(400, "message required")
+        try:
+            return sessions.edit_message(req.params["id"], seq, message)
+        except Exception as e:
+            return _edit_err(e)
+
+    @app.get("/api/sessions/:id/queue")
+    def session_queue_get(req):
+        if not get_session(req.params["id"]):
+            return error_response(404, "Not found")
+        return {"queued": sessions.queued_prompts(req.params["id"])}
+
+    @app.delete("/api/sessions/:id/queued/:seq")
+    def session_queue_delete(req):
+        if not get_session(req.params["id"]):
+            return error_response(404, "Not found")
+        try:
+            seq = int(req.params["seq"])
+        except ValueError:
+            return error_response(400, "Invalid queued seq")
+        try:
+            return {"ok": True, "queued": sessions.remove_queued(req.params["id"], seq)}
+        except Exception as e:
+            return _edit_err(e)
+
+    @app.patch("/api/sessions/:id/queued/:seq")
+    def session_queue_patch(req):
+        if not get_session(req.params["id"]):
+            return error_response(404, "Not found")
+        try:
+            seq = int(req.params["seq"])
+        except ValueError:
+            return error_response(400, "Invalid queued seq")
+        body = req.json or {}
+        message = body.get("message")
+        if not isinstance(message, str):
+            return error_response(400, "message required")
+        deliver = body.get("deliver")
+        try:
+            return {
+                "ok": True,
+                "queued": sessions.edit_queued(
+                    req.params["id"],
+                    seq,
+                    message,
+                    deliver if isinstance(deliver, str) else None,
+                ),
+            }
+        except Exception as e:
+            return _edit_err(e)
+
+    @app.post("/api/sessions/:id/queued/:seq/send")
+    def session_queue_send(req):
+        if not get_session(req.params["id"]):
+            return error_response(404, "Not found")
+        try:
+            seq = int(req.params["seq"])
+        except ValueError:
+            return error_response(400, "Invalid queued seq")
+        try:
+            return {"ok": True, "status": "running", "queued": sessions.send_queued_now(req.params["id"], seq)}
+        except Exception as e:
+            return _edit_err(e)
 
     # --- prompting ---
 

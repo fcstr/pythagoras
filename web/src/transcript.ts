@@ -1,8 +1,72 @@
 import type { PortalEvent } from "./api";
 
+export interface ReplyStats {
+  input?: number;
+  cached?: number;
+  output?: number;
+  outputPerSecond?: number;
+  outputMs?: number;
+  read?: number;
+  promptPerSecond?: number;
+  promptMs?: number;
+  draft?: { tokens: number; accepted: number };
+}
+
+const positiveNum = (v: unknown) =>
+  typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined;
+
+export function replyStats(payload: any, endedAt?: number): ReplyStats | undefined {
+  const usage = payload?.message?.usage;
+  const timings = payload?.timings;
+  const stats: ReplyStats = {};
+  const prompt =
+    (positiveNum(usage?.input) ?? 0) +
+    (positiveNum(usage?.cacheRead) ?? 0) +
+    (positiveNum(usage?.cacheWrite) ?? 0);
+  if (prompt) stats.input = prompt;
+  if (positiveNum(usage?.cacheRead)) stats.cached = usage.cacheRead;
+  if (positiveNum(usage?.output)) stats.output = usage.output;
+
+  const endMs = positiveNum(payload?.endedAt) ?? endedAt;
+  const firstMs = positiveNum(payload?.firstTokenAt);
+
+  if (timings && positiveNum(timings.outputPerSecond)) {
+    stats.outputPerSecond = timings.outputPerSecond;
+    stats.outputMs = positiveNum(timings.outputMs);
+    if (positiveNum(timings.promptTokens) && positiveNum(timings.promptPerSecond)) {
+      stats.read = timings.promptTokens;
+      stats.promptPerSecond = timings.promptPerSecond;
+      stats.promptMs = positiveNum(timings.promptMs);
+    }
+    if (positiveNum(timings.draftTokens)) {
+      stats.draft = {
+        tokens: timings.draftTokens,
+        accepted: positiveNum(timings.draftAccepted) ?? 0,
+      };
+    }
+    stats.input ??=
+      (positiveNum(timings.promptTokens) ?? 0) + (positiveNum(timings.cachedTokens) ?? 0) ||
+      undefined;
+    if (!stats.cached && positiveNum(timings.cachedTokens)) stats.cached = timings.cachedTokens;
+    stats.output ??= positiveNum(timings.outputTokens);
+  } else if (stats.output && firstMs !== undefined && endMs !== undefined && endMs > firstMs) {
+    stats.outputMs = endMs - firstMs;
+    stats.outputPerSecond = stats.output / (stats.outputMs / 1000);
+  }
+  return Object.keys(stats).length ? stats : undefined;
+}
+
 export type Item =
-  | { kind: "user"; id: string; text: string; audio?: boolean }
-  | { kind: "assistant"; id: string; text: string; thinking: string; done: boolean; audio?: boolean }
+  | { kind: "user"; id: string; seq: number; text: string; audio?: boolean }
+  | {
+      kind: "assistant";
+      id: string;
+      text: string;
+      thinking: string;
+      done: boolean;
+      audio?: boolean;
+      stats?: ReplyStats;
+    }
   | {
       kind: "tool";
       id: string;
@@ -42,7 +106,13 @@ export function buildTranscript(events: PortalEvent[]): Item[] {
         const raw = String(p.message ?? "");
         const tagged = raw.startsWith("[Audio mode]\n");
         audioReply = p.voice === true || tagged;
-        items.push({ kind: "user", id: `u${ev.seq}`, text: tagged ? raw.slice("[Audio mode]\n".length) : raw, audio: p.voice === true || tagged });
+        items.push({
+          kind: "user",
+          id: `u${ev.seq}`,
+          seq: ev.seq,
+          text: tagged ? raw.slice("[Audio mode]\n".length) : raw,
+          audio: p.voice === true || tagged,
+        });
         break;
       }
 
@@ -74,6 +144,10 @@ export function buildTranscript(events: PortalEvent[]): Item[] {
             }
             current.text = text;
             current.thinking = thinking;
+            if (ev.type === "message_end") {
+              const s = replyStats(p, ev.at);
+              if (s) current.stats = s;
+            }
           }
           if (ev.type === "message_end" && isErr) {
             closeCurrent();

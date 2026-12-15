@@ -220,6 +220,12 @@ class PiRpcClient:
         except PiError:
             pass
 
+    def clear_queue(self) -> dict:
+        res = self.send("clear_queue")
+        if res.get("success") is False:
+            raise PiError(res.get("error") or "pi rejected 'clear_queue'")
+        return res.get("data") or {}
+
     def dispose(self) -> None:
         if not self._closed:
             try:

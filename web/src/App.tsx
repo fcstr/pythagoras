@@ -175,6 +175,21 @@ function Shell({
       es.addEventListener("live-reset", () => setEvents(resetLiveEvents));
       es.onmessage = (m) => {
         const ev: PortalEvent = JSON.parse(m.data);
+        // Live edit/delete/queue mutations prune removed stored events in place.
+        if (ev.type === "portal_events_removed") {
+          const { from, to } = ev.payload as { from?: number; to?: number | null };
+          if (typeof from === "number") {
+            setEvents((prev) =>
+              prev.filter((item) => {
+                if (item.seq <= 0) return true;
+                if (item.seq < from) return true;
+                if (typeof to === "number" && item.seq >= to) return true;
+                return false;
+              })
+            );
+          }
+          return;
+        }
         // Live-only events (dialogs) use a negative seq and must not move the
         // resume cursor, or reconnecting would skip real history.
         if (ev.seq > 0) seq = ev.seq;
@@ -313,6 +328,13 @@ function Shell({
             onDelete={async (id) => {
               await api.deleteSession(id);
               await refreshSessions();
+              reloadPlaces();
+            }}
+            onBulkDelete={async (ids) => {
+              const r = await api.bulkDeleteSessions(ids);
+              await refreshSessions();
+              reloadPlaces();
+              if (sessionId && r.deleted.includes(sessionId)) navigate("/sessions");
             }}
             onPin={async (id, pinned) => {
               await api.pinSession(id, pinned);

@@ -4,27 +4,36 @@ import { CanvasPanel } from "./CanvasPanel";
 import { displaySpeechText } from "../voice";
 import { latestBrowserActivity, latestTerminalActivity } from "../voice-browser";
 import { VoiceControl } from "./VoiceControl";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Streamdown, type DiagramPlugin } from "streamdown";
 import {
+  LuArrowDown,
   LuArrowLeft,
   LuArrowUp,
   LuAudioLines,
+  LuCheck,
+  LuCopy,
   LuFileText,
   LuFolderOpen,
   LuGitBranch,
   LuGitFork,
   LuGlobe,
   LuKanban,
+  LuPencil,
+  LuPlay,
+  LuRotateCw,
   LuShieldAlert,
   LuShieldCheck,
   LuSquare,
   LuSquareTerminal,
+  LuTrash2,
+  LuX,
 } from "react-icons/lu";
 import {
   api,
   type PiCommand,
   type PortalEvent,
+  type QueuedPrompt,
   type Session,
   type SubagentItem,
   type SubagentPool,
@@ -34,13 +43,28 @@ import type { PlaceAgent } from "../session-folders";
 import { activity, buildTranscript, type Activity } from "../transcript";
 import { HAS_MERMAID, loadMermaidPlugin } from "../mermaid";
 import { useResolvedTheme } from "../theme";
+import { CodeBlock } from "./CodeBlock";
 import { ComposerBar } from "./ComposerBar";
 import { FilesPanel } from "./FilesPanel";
 import { GitPanel } from "./GitPanel";
 import { KanbanPanel } from "./KanbanPanel";
+import { ConfirmDialog } from "./Modal";
 import { QuestionCard } from "./QuestionCard";
+import { ReplyStatsLine } from "./ReplyStats";
 import { SubagentsPanel } from "./SubagentsPanel";
 import { TerminalPanel } from "./TerminalPanel";
+
+const STREAMDOWN_COMPONENTS = { pre: CodeBlock };
+const COMPOSER_HEIGHT_KEY = "pythagoras.composerHeight";
+
+function readComposerHeight(): number | null {
+  try {
+    const raw = Number(localStorage.getItem(COMPOSER_HEIGHT_KEY));
+    return Number.isFinite(raw) && raw >= 56 && raw <= 480 ? raw : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Context the portal attaches to a message, and what to call it.
@@ -164,6 +188,51 @@ export function Chat({
   const [guardTainted, setGuardTainted] = useState(false);
   const [trustedFlagIds, setTrustedFlagIds] = useState<Set<string>>(new Set());
   const [trustingId, setTrustingId] = useState<string | null>(null);
+  const [queued, setQueued] = useState<QueuedPrompt[]>([]);
+  const [editingQueueSeq, setEditingQueueSeq] = useState<number | null>(null);
+  const [editingQueueText, setEditingQueueText] = useState("");
+  const [editingQueueDeliver, setEditingQueueDeliver] = useState<"steer" | "followUp">("followUp");
+  const [queueBusy, setQueueBusy] = useState(false);
+  const [editingMsgSeq, setEditingMsgSeq] = useState<number | null>(null);
+  const [editingMsgText, setEditingMsgText] = useState("");
+  const [msgBusy, setMsgBusy] = useState(false);
+  const [pendingDeleteSeq, setPendingDeleteSeq] = useState<number | null>(null);
+  const [copiedReplyId, setCopiedReplyId] = useState<string | null>(null);
+  const [following, setFollowing] = useState(true);
+  const [composerHeight, setComposerHeight] = useState<number | null>(() => readComposerHeight());
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const prevScrollAnchorRef = useRef<{ height: number; top: number } | null>(null);
+
+  const loadQueue = useCallback(() => {
+    api
+      .sessionQueue(session.id)
+      .then((r) => setQueued(r.queued))
+      .catch(() => {});
+  }, [session.id]);
+
+  useEffect(() => {
+    setQueued([]);
+    setEditingQueueSeq(null);
+    setEditingMsgSeq(null);
+    setPendingDeleteSeq(null);
+    setFollowing(true);
+    loadQueue();
+  }, [loadQueue]);
+
+  // Keep queued prompts in sync with live portal_queue SSE events.
+  const latestQueuePayload = useMemo(() => {
+    for (let i = events.length - 1; i >= 0; i--) {
+      if (events[i].type === "portal_queue") {
+        const q = (events[i].payload as { queued?: QueuedPrompt[] })?.queued;
+        if (Array.isArray(q)) return q;
+      }
+    }
+    return null;
+  }, [events]);
+  useEffect(() => {
+    if (latestQueuePayload) setQueued(latestQueuePayload);
+  }, [latestQueuePayload]);
 
   const loadGuardState = useCallback(() => {
     api
@@ -404,11 +473,134 @@ export function Chat({
   }, []);
 
   useEffect(() => {
-    // Jump on the first paint, glide afterwards. Smooth-scrolling through a
-    // whole replayed conversation is the thing that looked broken on refresh.
+    // Jump on the first paint, glide afterwards — and NEVER yank the user if
+    // they scrolled up to read earlier messages (`following === false`).
+    if (!following) return;
     bottomRef.current?.scrollIntoView({ behavior: settled.current ? "smooth" : "auto" });
     settled.current = true;
-  }, [items.length, events.length]);
+  }, [items.length, events.length, following]);
+
+  // Preserve viewport position when prepending earlier messages.
+  useLayoutEffect(() => {
+    const anchor = prevScrollAnchorRef.current;
+    const el = scrollRef.current;
+    if (!anchor || !el) return;
+    const delta = el.scrollHeight - anchor.height;
+    if (delta > 0) {
+      el.scrollTop = anchor.top + delta;
+    }
+    prevScrollAnchorRef.current = null;
+  }, [events.length]);
+
+  const onTranscriptScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (distFromBottom > 60 && following) {
+      setFollowing(false);
+    } else if (distFromBottom <= 24 && !following) {
+      setFollowing(true);
+    }
+  };
+
+  const jumpToLatest = () => {
+    setFollowing(true);
+    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  };
+
+  // Auto-grow composer textarea unless user manually dragged a custom height.
+  useLayoutEffect(() => {
+    const ta = textareaRef.current;
+    if (!ta) return;
+    if (composerHeight !== null) {
+      ta.style.height = `${composerHeight}px`;
+      return;
+    }
+    ta.style.height = "auto";
+    ta.style.height = `${Math.min(Math.max(ta.scrollHeight, 52), 220)}px`;
+  }, [input, composerHeight]);
+
+  const dragComposerHeight = (e: React.PointerEvent) => {
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const startY = e.clientY;
+    const startH = textareaRef.current?.getBoundingClientRect().height ?? 72;
+    let latest = startH;
+    const move = (ev: PointerEvent) => {
+      const maxH = Math.min(480, Math.round(window.innerHeight * 0.5));
+      latest = Math.round(Math.min(Math.max(startH + (startY - ev.clientY), 56), maxH));
+      setComposerHeight(latest);
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      try {
+        localStorage.setItem(COMPOSER_HEIGHT_KEY, String(latest));
+      } catch {
+        // ignore
+      }
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
+
+  const resetComposerHeight = () => {
+    setComposerHeight(null);
+    try {
+      localStorage.removeItem(COMPOSER_HEIGHT_KEY);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleLoadEarlier = () => {
+    const el = scrollRef.current;
+    if (el) {
+      prevScrollAnchorRef.current = { height: el.scrollHeight, top: el.scrollTop };
+    }
+    onLoadEarlier?.();
+  };
+
+  const submitEditMessage = async (seq: number, text: string) => {
+    const cleaned = text.trim();
+    if (!cleaned || msgBusy) return;
+    setMsgBusy(true);
+    setSendError(null);
+    try {
+      await api.editMessage(session.id, seq, cleaned);
+      setEditingMsgSeq(null);
+      setEditingMsgText("");
+      setFollowing(true);
+    } catch (e) {
+      setSendError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setMsgBusy(false);
+    }
+  };
+
+  const confirmDeleteMessage = async () => {
+    if (pendingDeleteSeq === null || msgBusy) return;
+    const seq = pendingDeleteSeq;
+    setPendingDeleteSeq(null);
+    setMsgBusy(true);
+    setSendError(null);
+    try {
+      await api.deleteMessage(session.id, seq);
+    } catch (e) {
+      setSendError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setMsgBusy(false);
+    }
+  };
+
+  const copyReply = async (id: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedReplyId(id);
+      window.setTimeout(() => setCopiedReplyId((cur) => (cur === id ? null : cur)), 1600);
+    } catch {
+      // clipboard unavailable
+    }
+  };
 
   const send = async () => {
     const msg = input.trim();
@@ -596,13 +788,17 @@ export function Chat({
       </header>
 
       <div className={voiceMode ? "hidden" : "flex min-h-0 flex-1"}>
-      <div className="flex min-w-0 flex-1 flex-col">
-      <div className="flex-1 overflow-y-auto px-4 py-6">
+      <div className="relative flex min-w-0 flex-1 flex-col">
+      <div
+        ref={scrollRef}
+        onScroll={onTranscriptScroll}
+        className="flex-1 overflow-y-auto px-4 py-6"
+      >
         <div className="mx-auto w-full max-w-3xl space-y-3">
         {hasEarlier && (
           <div className="flex justify-center pb-2">
             <button
-              onClick={onLoadEarlier}
+              onClick={handleLoadEarlier}
               disabled={loadingEarlier}
               className="rounded-lg border border-line px-3 py-1 text-xs text-fg-muted transition hover:bg-fg/5 hover:text-fg disabled:opacity-50"
             >
@@ -632,11 +828,62 @@ export function Chat({
                 </div>
               );
             }
+            const isEditing = editingMsgSeq === item.seq;
+            const isQueuedItem = queued.some((q) => q.seq === item.seq);
             return (
-              <div key={item.id} className="flex justify-end">
-                <div className="max-w-[80%] rounded-2xl rounded-br-md bg-accent/10 px-3.5 py-2 text-sm text-fg ring-1 ring-inset ring-accent/15">
-                  {item.audio && <div className="mb-1.5 flex items-center gap-1.5 text-[10px] font-medium tracking-wide text-accent" title="Sent in voice mode"><LuAudioLines size={13} aria-hidden="true" /><span>Audio</span></div>}
-                  <div className="whitespace-pre-wrap">{text}</div>
+              <div key={item.id} className="group/msg flex flex-col items-end">
+                <div
+                  className={`max-w-[80%] rounded-2xl rounded-br-md bg-accent/10 px-3.5 py-2 text-sm text-fg ring-1 ring-inset ring-accent/15 ${
+                    isEditing ? "w-full" : ""
+                  }`}
+                >
+                  {item.audio && (
+                    <div
+                      className="mb-1.5 flex items-center gap-1.5 text-[10px] font-medium tracking-wide text-accent"
+                      title="Sent in voice mode"
+                    >
+                      <LuAudioLines size={13} aria-hidden="true" />
+                      <span>Audio</span>
+                    </div>
+                  )}
+                  {isEditing ? (
+                    <div className="space-y-2">
+                      <textarea
+                        autoFocus
+                        rows={3}
+                        value={editingMsgText}
+                        onChange={(e) => setEditingMsgText(e.target.value)}
+                        onKeyDown={(e) => {
+                          if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                            e.preventDefault();
+                            void submitEditMessage(item.seq, editingMsgText);
+                          } else if (e.key === "Escape") {
+                            setEditingMsgSeq(null);
+                          }
+                        }}
+                        className="w-full resize-y rounded-lg border border-line bg-surface px-2.5 py-1.5 text-sm text-fg outline-none focus:border-accent"
+                      />
+                      <div className="flex justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setEditingMsgSeq(null)}
+                          className="rounded-lg px-2.5 py-1 text-xs text-fg-muted hover:bg-fg/10"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={msgBusy || !editingMsgText.trim()}
+                          onClick={() => void submitEditMessage(item.seq, editingMsgText)}
+                          className="rounded-lg bg-accent px-2.5 py-1 text-xs font-medium text-white hover:opacity-90 disabled:opacity-40"
+                        >
+                          {msgBusy ? "Sending…" : "Save & resend"}
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="whitespace-pre-wrap">{text}</div>
+                  )}
                   {blocks.length > 0 && (
                     <div className="mt-1.5 flex flex-wrap justify-end gap-1">
                       {blocks.map((b, i) => (
@@ -645,12 +892,53 @@ export function Chat({
                     </div>
                   )}
                 </div>
+                {!isEditing && !running && !isQueuedItem && item.seq > 0 && (
+                  <div className="mt-0.5 flex items-center gap-0.5 opacity-0 transition group-hover/msg:opacity-100 focus-within:opacity-100">
+                    <button
+                      type="button"
+                      disabled={msgBusy}
+                      onClick={() => {
+                        setEditingMsgSeq(item.seq);
+                        setEditingMsgText(text);
+                      }}
+                      title="Edit and resend from here"
+                      aria-label="Edit message"
+                      className="rounded p-1 text-fg-faint transition hover:bg-fg/10 hover:text-fg disabled:opacity-40"
+                    >
+                      <LuPencil className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={msgBusy}
+                      onClick={() => void submitEditMessage(item.seq, text)}
+                      title="Resend from here"
+                      aria-label="Resend message"
+                      className="rounded p-1 text-fg-faint transition hover:bg-fg/10 hover:text-fg disabled:opacity-40"
+                    >
+                      <LuRotateCw className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={msgBusy}
+                      onClick={() => setPendingDeleteSeq(item.seq)}
+                      title="Delete this turn"
+                      aria-label="Delete message"
+                      className="rounded p-1 text-fg-faint transition hover:bg-fg/10 hover:text-danger disabled:opacity-40"
+                    >
+                      <LuTrash2 className="h-3 w-3" />
+                    </button>
+                  </div>
+                )}
               </div>
             );
           }
           if (item.kind === "assistant") {
+            const cleanedText = (item.audio ? displaySpeechText(item.text, item.done) : item.text).replace(
+              /<\/?think(ing)?>/gi,
+              ""
+            );
             return (
-              <div key={item.id} className="max-w-[90%]">
+              <div key={item.id} className="group/reply max-w-[90%]">
                 {item.thinking && (
                   <details className="mb-1 text-xs text-fg-subtle">
                     <summary className="cursor-pointer hover:text-fg-muted">thinking</summary>
@@ -661,20 +949,39 @@ export function Chat({
                 )}
                 {item.text && (
                   <div className="md text-sm leading-relaxed text-fg">
-                    {/* Streamdown rather than plain markdown: a reply arrives a
-                        token at a time, so half of it is briefly malformed —
-                        an unclosed fence, a half-written link — and a strict
-                        renderer flickers between interpretations as it lands.
-                        A reasoning model also sometimes closes a thought inside
-                        the answer; that stray tag is noise to whoever reads it. */}
                     <Streamdown
                       parseIncompleteMarkdown
                       shikiTheme={["github-light", "github-dark"]}
                       plugins={mermaid ? { mermaid } : undefined}
                       mermaid={mermaidOptions}
+                      components={STREAMDOWN_COMPONENTS}
                     >
-                      {(item.audio ? displaySpeechText(item.text, item.done) : item.text).replace(/<\/?think(ing)?>/gi, "")}
+                      {cleanedText}
                     </Streamdown>
+                  </div>
+                )}
+                {item.done && cleanedText && (
+                  <div className="mt-1 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void copyReply(item.id, cleanedText)}
+                      title="Copy reply"
+                      aria-label="Copy reply"
+                      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-fg-faint opacity-0 transition hover:bg-fg/10 hover:text-fg group-hover/reply:opacity-100 focus:opacity-100"
+                    >
+                      {copiedReplyId === item.id ? (
+                        <>
+                          <LuCheck className="h-3 w-3 text-ok" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <LuCopy className="h-3 w-3" />
+                          <span>Copy</span>
+                        </>
+                      )}
+                    </button>
+                    {item.stats && <ReplyStatsLine stats={item.stats} />}
                   </div>
                 )}
               </div>
@@ -783,6 +1090,20 @@ export function Chat({
         </div>
       </div>
 
+      {!following && (
+        <div className="pointer-events-none sticky bottom-2 z-10 -mt-10 flex justify-center">
+          <button
+            type="button"
+            onClick={jumpToLatest}
+            className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-line bg-surface/95 px-3 py-1 text-xs text-fg shadow-pop backdrop-blur transition hover:border-accent/40 hover:text-accent"
+          >
+            {running && <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-accent" />}
+            <LuArrowDown className="h-3.5 w-3.5" />
+            <span>{running ? "Follow live output" : "Jump to latest"}</span>
+          </button>
+        </div>
+      )}
+
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -791,6 +1112,154 @@ export function Chat({
         className="px-4 pb-4 pt-2 sm:px-6 sm:pb-5"
       >
         <div className="prompt-shell relative mx-auto w-full max-w-3xl">
+        <div
+          onPointerDown={dragComposerHeight}
+          onDoubleClick={resetComposerHeight}
+          title="Drag to resize composer (double-click to reset)"
+          className="group/grip -mt-1 mb-0.5 flex h-2.5 cursor-row-resize items-center justify-center"
+        >
+          <span className="h-1 w-10 rounded-full bg-line transition group-hover/grip:bg-accent/50" />
+        </div>
+        {queued.length > 0 && (
+          <div className="mb-2 rounded-xl border border-line bg-raised/50 px-3 py-2 text-xs">
+            <div className="mb-1.5 flex items-center justify-between text-[11px] text-fg-subtle">
+              <span className="font-medium">Queued ({queued.length})</span>
+              <span className="text-fg-faint">Edit, send now, or remove before pi reads it</span>
+            </div>
+            <ul className="space-y-1.5">
+              {queued.map((q) => {
+                const isEd = editingQueueSeq === q.seq;
+                return (
+                  <li
+                    key={q.seq}
+                    className="rounded-lg border border-line/70 bg-surface/70 px-2.5 py-1.5"
+                  >
+                    {isEd ? (
+                      <div className="space-y-1.5">
+                        <textarea
+                          autoFocus
+                          rows={2}
+                          value={editingQueueText}
+                          onChange={(e) => setEditingQueueText(e.target.value)}
+                          className="w-full resize-y rounded border border-line bg-canvas px-2 py-1 text-xs text-fg outline-none focus:border-accent"
+                        />
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditingQueueDeliver((d) => (d === "steer" ? "followUp" : "steer"))
+                            }
+                            className="rounded border border-line px-2 py-0.5 text-[10px] text-fg-muted hover:text-fg"
+                          >
+                            {editingQueueDeliver === "steer" ? "Steer" : "Queue"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingQueueSeq(null)}
+                            className="ml-auto rounded px-2 py-0.5 text-[11px] text-fg-muted hover:bg-fg/10"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={queueBusy || !editingQueueText.trim()}
+                            onClick={async () => {
+                              setQueueBusy(true);
+                              setSendError(null);
+                              try {
+                                const res = await api.editQueuedPrompt(
+                                  session.id,
+                                  q.seq,
+                                  editingQueueText,
+                                  editingQueueDeliver
+                                );
+                                setQueued(res.queued);
+                                setEditingQueueSeq(null);
+                              } catch (e) {
+                                setSendError(e instanceof Error ? e.message : String(e));
+                              } finally {
+                                setQueueBusy(false);
+                              }
+                            }}
+                            className="rounded bg-accent px-2 py-0.5 text-[11px] font-medium text-white disabled:opacity-40"
+                          >
+                            Save
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                            q.deliver === "steer"
+                              ? "bg-warn/15 text-warn"
+                              : "bg-accent/12 text-accent"
+                          }`}
+                        >
+                          {q.deliver === "steer" ? "Steer" : "Queue"}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate text-fg">{q.message}</span>
+                        <button
+                          type="button"
+                          disabled={queueBusy}
+                          title="Edit queued prompt"
+                          onClick={() => {
+                            setEditingQueueSeq(q.seq);
+                            setEditingQueueText(q.message);
+                            setEditingQueueDeliver(q.deliver);
+                          }}
+                          className="rounded p-1 text-fg-subtle hover:bg-fg/10 hover:text-fg disabled:opacity-40"
+                        >
+                          <LuPencil className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={queueBusy}
+                          title="Stop current turn and send this now"
+                          onClick={async () => {
+                            setQueueBusy(true);
+                            setSendError(null);
+                            try {
+                              const res = await api.sendQueuedPromptNow(session.id, q.seq);
+                              setQueued(res.queued);
+                            } catch (e) {
+                              setSendError(e instanceof Error ? e.message : String(e));
+                            } finally {
+                              setQueueBusy(false);
+                            }
+                          }}
+                          className="rounded p-1 text-fg-subtle hover:bg-fg/10 hover:text-accent disabled:opacity-40"
+                        >
+                          <LuPlay className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={queueBusy}
+                          title="Remove from queue"
+                          onClick={async () => {
+                            setQueueBusy(true);
+                            setSendError(null);
+                            try {
+                              const res = await api.removeQueuedPrompt(session.id, q.seq);
+                              setQueued(res.queued);
+                            } catch (e) {
+                              setSendError(e instanceof Error ? e.message : String(e));
+                            } finally {
+                              setQueueBusy(false);
+                            }
+                          }}
+                          className="rounded p-1 text-fg-subtle hover:bg-fg/10 hover:text-danger disabled:opacity-40"
+                        >
+                          <LuX className="h-3 w-3" />
+                        </button>
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
         {pendingQuestions.map((q) => (
           <QuestionCard
             key={q.id}
@@ -829,6 +1298,7 @@ export function Chat({
           </div>
         )}
         <textarea
+          ref={textareaRef}
           value={input}
           onChange={(e) => {
             setInput(e.target.value);
@@ -849,7 +1319,7 @@ export function Chat({
               : "Describe the task…"
           }
           aria-label="Message"
-          className="prompt-input"
+          className="prompt-input resize-none"
         />
           <ComposerBar
             sessionId={session.id}
@@ -1047,6 +1517,16 @@ export function Chat({
         </>
       )}
       </div>
+
+      {pendingDeleteSeq !== null && (
+        <ConfirmDialog
+          title="Delete this turn?"
+          message="This removes your message and the agent's response from the conversation history."
+          confirmLabel="Delete turn"
+          onCancel={() => setPendingDeleteSeq(null)}
+          onConfirm={() => void confirmDeleteMessage()}
+        />
+      )}
     </div>
   );
 }

@@ -693,6 +693,46 @@ def events_since(session_id: str, since: int = 0, limit: int = 5000) -> list[dic
         ))
 
 
+def list_session_prompts(session_id: str) -> list[dict]:
+    """Every `portal_prompt` event for a session, oldest first."""
+    with _db_lock:
+        return _rows(get_db().execute(
+            "SELECT seq, payload, created_at FROM events WHERE session_id = ? "
+            "AND type = 'portal_prompt' ORDER BY seq ASC",
+            (session_id,),
+        ))
+
+
+def delete_event(seq: int) -> bool:
+    with _db_lock:
+        cur = get_db().execute("DELETE FROM events WHERE seq = ?", (seq,))
+    return cur.rowcount > 0
+
+
+def delete_events_from(session_id: str, from_seq: int) -> int:
+    with _db_lock:
+        cur = get_db().execute(
+            "DELETE FROM events WHERE session_id = ? AND seq >= ?",
+            (session_id, from_seq),
+        )
+    return cur.rowcount
+
+
+def delete_event_range(session_id: str, from_seq: int, to_seq_exclusive: Optional[int]) -> int:
+    with _db_lock:
+        if to_seq_exclusive is None:
+            cur = get_db().execute(
+                "DELETE FROM events WHERE session_id = ? AND seq >= ?",
+                (session_id, from_seq),
+            )
+        else:
+            cur = get_db().execute(
+                "DELETE FROM events WHERE session_id = ? AND seq >= ? AND seq < ?",
+                (session_id, from_seq, to_seq_exclusive),
+            )
+    return cur.rowcount
+
+
 def mark_orphaned_sessions_interrupted(exclude_ids: Optional[set[str]] = None) -> int:
     """A session marked `running` at boot cannot actually be running — the process
     that owned it died with the previous server. Mark them interrupted so the UI
