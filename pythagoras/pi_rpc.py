@@ -147,6 +147,10 @@ class PiRpcClient:
 
     def _dispatch(self, msg: dict) -> None:
         if msg.get("type") == "response" and msg.get("id"):
+            if msg.get("command") == "get_state" and isinstance(msg.get("data"), dict):
+                sf = msg["data"].get("sessionFile")
+                if isinstance(sf, str) and sf.strip():
+                    self._session_file = sf.strip()
             with self._lock:
                 waiter = self._pending.pop(str(msg["id"]), None)
             if waiter:
@@ -230,7 +234,12 @@ class PiRpcClient:
         return res.get("data")
 
     def get_state(self) -> dict:
-        return self._data("get_state")
+        data = self._data("get_state")
+        if isinstance(data, dict):
+            sf = data.get("sessionFile")
+            if isinstance(sf, str) and sf.strip():
+                self._session_file = sf.strip()
+        return data
 
     def get_stats(self) -> dict:
         return self._data("get_session_stats")

@@ -111,8 +111,7 @@ class SessionManager:
         # A Stop that arrived before there was anything to stop.
         self._cancel_pending: set[str] = set()
         # Client startup in flight, so two callers cannot launch two of them.
-        self._starting: dict[str, threading.Event] = {}
-        self._start_result: dict[str, Any] = {}
+        self._starting: dict[str, dict[str, Any]] = {}
         # Optional external runner daemon so `pi` sessions survive portal restarts.
         self._runner: Optional[RunnerClient] = None
 
@@ -297,25 +296,25 @@ class SessionManager:
             live = self._live.get(session_id)
             if live and live["client"].running:
                 return live["client"]
-            ev = self._starting.get(session_id)
-            if ev is None:
-                ev = threading.Event()
-                self._starting[session_id] = ev
+            slot = self._starting.get(session_id)
+            if slot is None:
+                slot = {"event": threading.Event(), "result": None}
+                self._starting[session_id] = slot
                 leader = True
             else:
                 leader = False
         if leader:
             try:
-                self._start_result[session_id] = self._start_client(session_id)
+                slot["result"] = self._start_client(session_id)
             except Exception as e:
-                self._start_result[session_id] = e
+                slot["result"] = e
             finally:
                 with self._lock:
                     self._starting.pop(session_id, None)
-                ev.set()
+                slot["event"].set()
         else:
-            ev.wait()
-        result = self._start_result.pop(session_id, None) if leader else self._start_result.get(session_id)
+            slot["event"].wait()
+        result = slot["result"]
         if isinstance(result, Exception):
             raise result
         if result is None:
@@ -408,11 +407,9 @@ class SessionManager:
         # is what gets reopened.
         recorded = {"file": session.get("pi_session_file")}
 
-        def remember_session_file():
-            if recorded["file"]:
-                return
-            file = client.session_file
-            if not file:
+        def remember_session_file(candidate: Optional[str] = None):
+            file = candidate or client.session_file
+            if not isinstance(file, str) or not file.strip() or file == recorded["file"]:
                 return
             recorded["file"] = file
             update_session(session_id, {"pi_session_file": file})
@@ -459,6 +456,17 @@ class SessionManager:
         client.on("exit", on_exit)
 
         apply_initial_model(client, launch_opts, label=f"session:{session_id}")
+
+        if client.running and not client.session_file:
+            try:
+                state = client.get_state()
+                if isinstance(state, dict):
+                    sf = state.get("sessionFile")
+                    if isinstance(sf, str) and sf.strip():
+                        remember_session_file(sf.strip())
+            except Exception:
+                pass
+        remember_session_file()
 
         if client.running:
             with self._lock:

@@ -5,10 +5,35 @@
  * multi-select, or custom input) directly in the browser chat UI.
  */
 
+const WAIT_CHUNK_SEC = 20;
+
 export default function askUserExtension(pi) {
   const portalUrl = (process.env.PYTHAGORAS_INTERNAL_URL || "").replace(/\/+$/, "");
   const token = process.env.PYTHAGORAS_INTERNAL_TOKEN || "";
   const sessionId = process.env.PYTHAGORAS_SESSION_ID || "";
+
+  async function postJson(path, body, signal) {
+    const res = await fetch(`${portalUrl}${path}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Pythagoras-Internal": token,
+      },
+      body: JSON.stringify(body),
+      ...(signal ? { signal } : {}),
+    });
+    const data = await res.json().catch(() => ({}));
+    return { res, data };
+  }
+
+  async function cancelQuietly(questionId, reason) {
+    if (!questionId) return;
+    try {
+      await postJson("/api/internal/questions/cancel", { sessionId, questionId, reason });
+    } catch {
+      // Best-effort cleanup when the tool call is aborted or the portal restarts.
+    }
+  }
 
   pi.registerTool({
     name: "ask_user",
@@ -40,44 +65,118 @@ export default function askUserExtension(pi) {
       },
       required: ["question"],
     },
-    async execute(_toolCallId, params) {
+    async execute(_toolCallId, params, signal) {
       if (!portalUrl || !token || !sessionId) {
         return {
           content: [{ type: "text", text: "Error: portal internal callback URL is not configured." }],
           isError: true,
         };
       }
-      const res = await fetch(`${portalUrl}/api/internal/questions/ask`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Pythagoras-Internal": token,
-        },
-        body: JSON.stringify({
-          sessionId,
-          question: params?.question,
-          options: params?.options,
-          allowCustom: params?.allowCustom,
-          multiple: params?.multiple,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
+      const payload = {
+        sessionId,
+        question: params?.question,
+        options: params?.options,
+        allowCustom: params?.allowCustom,
+        multiple: params?.multiple,
+      };
+      let questionId = "";
+      try {
+        const started = await postJson("/api/internal/questions/start", payload, signal);
+        if (started.res.status === 404) {
+          // Backwards-compatible fallback if talking to an older portal without /start + /wait.
+          const legacy = await postJson("/api/internal/questions/ask", payload, signal);
+          if (!legacy.res.ok) {
+            return {
+              content: [{ type: "text", text: `ask_user error: ${legacy.data.error || legacy.res.status}` }],
+              isError: true,
+            };
+          }
+          if (legacy.data.cancelled) {
+            return {
+              content: [{ type: "text", text: `User did not answer (${legacy.data.reason || "dismissed"}).` }],
+              details: legacy.data,
+            };
+          }
+          return {
+            content: [{ type: "text", text: `User answered: ${legacy.data.answer || "(empty)"}` }],
+            details: legacy.data,
+          };
+        }
+        if (!started.res.ok) {
+          return {
+            content: [{ type: "text", text: `ask_user error: ${started.data.error || started.res.status}` }],
+            isError: true,
+          };
+        }
+        questionId = String(started.data.id || "");
+        if (!questionId) {
+          return {
+            content: [{ type: "text", text: "ask_user error: portal did not return a question id" }],
+            isError: true,
+          };
+        }
+
+        // Poll in short long-poll chunks (< undici's 300s headersTimeout) so waiting
+        // up to the server's 10-minute deadline never trips `fetch failed`.
+        while (true) {
+          if (signal?.aborted) {
+            await cancelQuietly(questionId, "Aborted");
+            return {
+              content: [{ type: "text", text: "User did not answer (aborted)." }],
+              details: { cancelled: true, reason: "Aborted" },
+            };
+          }
+          const polled = await postJson(
+            "/api/internal/questions/wait",
+            { sessionId, questionId, waitSec: WAIT_CHUNK_SEC },
+            signal,
+          );
+          if (polled.res.status === 404) {
+            questionId = "";
+            return {
+              content: [{ type: "text", text: "User did not answer (question expired)." }],
+              details: { cancelled: true, reason: "Question expired" },
+            };
+          }
+          if (!polled.res.ok) {
+            await cancelQuietly(questionId, "Wait failed");
+            questionId = "";
+            return {
+              content: [{ type: "text", text: `ask_user error: ${polled.data.error || polled.res.status}` }],
+              isError: true,
+            };
+          }
+          if (polled.data.pending) {
+            continue;
+          }
+          questionId = "";
+          if (polled.data.cancelled) {
+            return {
+              content: [{ type: "text", text: `User did not answer (${polled.data.reason || "dismissed"}).` }],
+              details: polled.data,
+            };
+          }
+          return {
+            content: [{ type: "text", text: `User answered: ${polled.data.answer || "(empty)"}` }],
+            details: polled.data,
+          };
+        }
+      } catch (err) {
+        if (questionId) {
+          await cancelQuietly(questionId, signal?.aborted ? "Aborted" : "Client error");
+        }
+        if (signal?.aborted || err?.name === "AbortError") {
+          return {
+            content: [{ type: "text", text: "User did not answer (aborted)." }],
+            details: { cancelled: true, reason: "Aborted" },
+          };
+        }
+        const msg = err instanceof Error ? err.message : String(err);
         return {
-          content: [{ type: "text", text: `ask_user error: ${data.error || res.status}` }],
+          content: [{ type: "text", text: `ask_user error: ${msg}` }],
           isError: true,
         };
       }
-      if (data.cancelled) {
-        return {
-          content: [{ type: "text", text: `User did not answer (${data.reason || "dismissed"}).` }],
-          details: data,
-        };
-      }
-      return {
-        content: [{ type: "text", text: `User answered: ${data.answer || "(empty)"}` }],
-        details: data,
-      };
     },
   });
 }

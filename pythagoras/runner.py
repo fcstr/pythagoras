@@ -42,6 +42,10 @@ EPHEMERAL_EVENTS = {
     "extension_ui_request",
     "extension_ui_cancel",
     "portal_prefill",
+    "subagent_update",
+    "user_question_request",
+    "user_question_cancel",
+    "kanban_update",
 }
 
 
@@ -111,8 +115,7 @@ class RunnerServer:
         self._stream = LiveEvents(append_event)
         self._lock = threading.RLock()
         self._live: dict[str, dict] = {}  # session_id -> {"client": ..., "executor": ...}
-        self._starting: dict[str, threading.Event] = {}
-        self._start_result: dict[str, Any] = {}
+        self._starting: dict[str, dict[str, Any]] = {}
         self._subscribers: list[_Subscriber] = []
         self._server_sock: Optional[socket.socket] = None
         self._stop_event = threading.Event()
@@ -190,27 +193,27 @@ class RunnerServer:
                     "running": True,
                     "sessionFile": live["client"].session_file,
                 }
-            ev = self._starting.get(session_id)
-            if ev is None:
-                ev = threading.Event()
-                self._starting[session_id] = ev
+            slot = self._starting.get(session_id)
+            if slot is None:
+                slot = {"event": threading.Event(), "result": None}
+                self._starting[session_id] = slot
                 leader = True
             else:
                 leader = False
 
         if leader:
             try:
-                self._start_result[session_id] = self._launch_now(session_id, opts)
+                slot["result"] = self._launch_now(session_id, opts)
             except Exception as e:
-                self._start_result[session_id] = e
+                slot["result"] = e
             finally:
                 with self._lock:
                     self._starting.pop(session_id, None)
-                ev.set()
+                slot["event"].set()
         else:
-            ev.wait()
+            slot["event"].wait()
 
-        result = self._start_result.pop(session_id, None) if leader else self._start_result.get(session_id)
+        result = slot["result"]
         if isinstance(result, Exception):
             raise result
         if result is None:
@@ -220,16 +223,16 @@ class RunnerServer:
     def _launch_now(self, session_id: str, opts: dict) -> dict:
         executor = self._executor_factory()
         os.makedirs(os.path.join(SESSION_ROOT, session_id), exist_ok=True)
+        session = get_session(session_id) or {}
+        if not opts.get("sessionFile") and session.get("pi_session_file"):
+            opts = {**opts, "sessionFile": session["pi_session_file"]}
         client = executor.launch(opts)
 
-        session = get_session(session_id) or {}
         recorded = {"file": session.get("pi_session_file") or opts.get("sessionFile")}
 
-        def remember_session_file() -> None:
-            if recorded["file"]:
-                return
-            file = client.session_file
-            if not file:
+        def remember_session_file(candidate: Optional[str] = None) -> None:
+            file = candidate or client.session_file
+            if not isinstance(file, str) or not file.strip() or file == recorded["file"]:
                 return
             recorded["file"] = file
             update_session(session_id, {"pi_session_file": file})
@@ -273,13 +276,24 @@ class RunnerServer:
 
         apply_initial_model(client, opts, label=f"runner:{session_id}")
 
+        if client.running and not client.session_file:
+            try:
+                state = client.get_state()
+                if isinstance(state, dict):
+                    sf = state.get("sessionFile")
+                    if isinstance(sf, str) and sf.strip():
+                        remember_session_file(sf.strip())
+            except Exception:
+                pass
+        remember_session_file()
+
         if client.running:
             with self._lock:
                 self._live[session_id] = {"client": client, "executor": executor}
         return {
             "sessionId": session_id,
             "running": client.running,
-            "sessionFile": client.session_file,
+            "sessionFile": client.session_file or recorded["file"],
         }
 
     def stop_session(self, session_id: str) -> None:

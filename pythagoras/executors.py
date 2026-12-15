@@ -119,7 +119,22 @@ def agent_context_files(agent_home_dir: Optional[str], role: Optional[str] = Non
     return out
 
 
-def _pi_args(opts: dict, session_dir: str, *, host: bool = True) -> list[str]:
+def _has_existing_session_files(directory: Optional[str]) -> bool:
+    if not directory or not os.path.isdir(directory):
+        return False
+    try:
+        return any(name.endswith(".jsonl") for name in os.listdir(directory))
+    except OSError:
+        return False
+
+
+def _pi_args(
+    opts: dict,
+    session_dir: str,
+    *,
+    host: bool = True,
+    host_session_dir: Optional[str] = None,
+) -> list[str]:
     # Deliberately omit --provider/--model here: pi treats an unknown CLI
     # provider (e.g. an offline local llama-server from settings.json) as a
     # fatal startup error (exit 1). Starting without those flags lets pi boot
@@ -127,6 +142,22 @@ def _pi_args(opts: dict, session_dir: str, *, host: bool = True) -> list[str]:
     # requests the preferred provider/model via RPC set_model (which fails
     # softly without killing the process if that model is unavailable).
     args = ["--mode", "rpc", "--session-dir", session_dir]
+    host_dir = host_session_dir or (session_dir if host else None)
+    raw_session_file = (opts.get("sessionFile") or "").strip()
+    if raw_session_file:
+        if host:
+            if os.path.isfile(raw_session_file):
+                args.extend(["--session", raw_session_file])
+            elif _has_existing_session_files(host_dir):
+                args.append("--continue")
+        else:
+            base = os.path.basename(raw_session_file)
+            if base and host_dir and os.path.isfile(os.path.join(host_dir, base)):
+                args.extend(["--session", f"{session_dir.rstrip('/')}/{base}"])
+            elif _has_existing_session_files(host_dir):
+                args.append("--continue")
+    elif _has_existing_session_files(host_dir):
+        args.append("--continue")
     if host:
         for ctx_file in agent_context_files(opts.get("agentHome"), opts.get("role")):
             args.extend(["--append-system-prompt", ctx_file])
@@ -136,29 +167,54 @@ def _pi_args(opts: dict, session_dir: str, *, host: bool = True) -> list[str]:
         excluded = [str(t).strip() for t in (opts.get("excludeTools") or []) if str(t).strip()]
         excluded_set = set(excluded)
         if opts.get("sessionKind") == "heartbeat":
-            args.extend(["--tools", "read,grep,find,ls"])
             ext = os.path.join(_PI_EXTENSIONS_DIR, "heartbeat-note.mjs")
             if os.path.isfile(ext):
-                args.extend(["-e", ext])
+                args.extend(["--tools", "read,grep,find,ls,note_activity", "-e", ext])
+            else:
+                args.extend(["--tools", "read,grep,find,ls"])
         else:
-            if excluded:
-                args.extend(["--exclude-tools", ",".join(excluded)])
+            # Build explicit `+tool` modifiers for all non-excluded built-ins
+            # and enabled portal extensions so:
+            # 1. Optional built-ins (`grep`, `find`, `ls`) are enabled by default.
+            # 2. Resuming an existing `.jsonl` session (`--session`/`--continue`)
+            #    after leaving Plan mode or re-enabling a tool re-activates tools
+            #    previously recorded in `toolsRemoved`, while remaining modifier-only
+            #    (never an allowlist) so MCP and user extensions stay enabled.
+            enabled_modifiers: list[str] = [
+                f"+{t}"
+                for t in ("read", "bash", "edit", "write", "grep", "find", "ls")
+                if t not in excluded_set
+            ]
+            ext_args: list[str] = []
             if opts.get("subagentEnabled") and not ({"subagent", "subagents"} <= excluded_set):
                 ext = os.path.join(_PI_EXTENSIONS_DIR, "subagent.mjs")
                 if os.path.isfile(ext):
-                    args.extend(["-e", ext])
+                    ext_args.extend(["-e", ext])
+                    for t in ("subagent", "subagents"):
+                        if t not in excluded_set:
+                            enabled_modifiers.append(f"+{t}")
             if opts.get("askUserEnabled") and "ask_user" not in excluded_set:
                 ext = os.path.join(_PI_EXTENSIONS_DIR, "ask-user.mjs")
                 if os.path.isfile(ext):
-                    args.extend(["-e", ext])
+                    ext_args.extend(["-e", ext])
+                    enabled_modifiers.append("+ask_user")
             if opts.get("chatHistoryEnabled") and "chat_history" not in excluded_set:
                 ext = os.path.join(_PI_EXTENSIONS_DIR, "chat-history.mjs")
                 if os.path.isfile(ext):
-                    args.extend(["-e", ext])
+                    ext_args.extend(["-e", ext])
+                    enabled_modifiers.append("+chat_history")
             if opts.get("kanbanEnabled") and not (_KANBAN_TOOL_SET <= excluded_set):
                 ext = os.path.join(_PI_EXTENSIONS_DIR, "kanban.mjs")
                 if os.path.isfile(ext):
-                    args.extend(["-e", ext])
+                    ext_args.extend(["-e", ext])
+                    for t in sorted(_KANBAN_TOOL_SET):
+                        if t not in excluded_set:
+                            enabled_modifiers.append(f"+{t}")
+            if enabled_modifiers:
+                args.extend(["--tools", ",".join(enabled_modifiers)])
+            if excluded:
+                args.extend(["--exclude-tools", ",".join(excluded)])
+            args.extend(ext_args)
     return args
 
 
@@ -306,7 +362,7 @@ class ContainerExecutor:
             "--pids-limit", str(self._limits["pidsLimit"]),
             *passthrough,
             self._image,
-            "pi", *_pi_args(opts, "/sessions", host=False),
+            "pi", *_pi_args(opts, "/sessions", host=False, host_session_dir=session_dir),
         ]
         child = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE, bufsize=0)

@@ -41,16 +41,21 @@ class ModesToolsQuestionsUnitTestCase(unittest.TestCase):
         )
         self.assertIn("--append-system-prompt", args)
         self.assertIn("Be concise and read-only.", args)
+        self.assertIn("--tools", args)
+        tools_mod = set(args[args.index("--tools") + 1].split(","))
+        self.assertTrue({"+read", "+grep", "+find", "+ls", "+ask_user", "+chat_history", "+subagent", "+subagents"} <= tools_mod)
+        self.assertFalse({"+bash", "+edit", "+write"} & tools_mod)
         self.assertIn("--exclude-tools", args)
         self.assertIn("bash,edit,write", args)
         self.assertTrue(any(a.endswith("ask-user.mjs") for a in args))
         self.assertTrue(any(a.endswith("chat-history.mjs") for a in args))
         self.assertTrue(any(a.endswith("subagent.mjs") for a in args))
 
-        # Excluding ask_user / chat_history suppresses loading those extensions too.
+        # Excluding ask_user / chat_history suppresses loading those extensions too,
+        # and excluding grep omits +grep from --tools.
         args2 = _pi_args(
             {
-                "excludeTools": ["ask_user", "chat_history"],
+                "excludeTools": ["ask_user", "chat_history", "grep"],
                 "askUserEnabled": True,
                 "chatHistoryEnabled": True,
             },
@@ -59,6 +64,33 @@ class ModesToolsQuestionsUnitTestCase(unittest.TestCase):
         )
         self.assertFalse(any(a.endswith("ask-user.mjs") for a in args2))
         self.assertFalse(any(a.endswith("chat-history.mjs") for a in args2))
+        tools_mod2 = set(args2[args2.index("--tools") + 1].split(","))
+        self.assertNotIn("+grep", tools_mod2)
+        self.assertNotIn("+ask_user", tools_mod2)
+        self.assertTrue({"+read", "+bash", "+edit", "+write", "+find", "+ls"} <= tools_mod2)
+
+    def test_remote_pi_client_forwards_streaming_behavior(self) -> None:
+        from pythagoras.runner_client import RemotePiClient
+
+        sent: list[tuple[str, dict | None]] = []
+
+        class _FakeRunner:
+            def rpc(self, session_id: str, type_: str, params=None, timeout_ms: int = 30_000):
+                sent.append((type_, params))
+                return {"success": True}
+
+        client = RemotePiClient(_FakeRunner(), "s-steer")  # type: ignore[arg-type]
+        client.prompt("pivot now", {"streamingBehavior": "steer"})
+        client.prompt("after this", {"streamingBehavior": "followUp"})
+        client.prompt("normal")
+        self.assertEqual(
+            sent,
+            [
+                ("prompt", {"message": "pivot now", "streamingBehavior": "steer"}),
+                ("prompt", {"message": "after this", "streamingBehavior": "followUp"}),
+                ("prompt", {"message": "normal"}),
+            ],
+        )
 
 
 class ModesToolsQuestionsApiTestCase(unittest.TestCase):
@@ -260,6 +292,90 @@ class ModesToolsQuestionsApiTestCase(unittest.TestCase):
         sessions.abort(sid, wait_timeout_sec=0.1)
         t2.join(timeout=2)
         self.assertTrue(cancel_box.get("res", {}).get("cancelled"))
+
+        # 3. Chunked start/wait/cancel flow avoids long single-request header timeouts.
+        status, started = self._request(
+            "POST",
+            "/api/internal/questions/start",
+            {
+                "sessionId": sid,
+                "question": "Pick deployment target",
+                "options": ["Staging", "Prod"],
+                "timeoutSec": 5,
+            },
+            headers=internal,
+        )
+        self.assertEqual(status, 200, started)
+        qid3 = started["id"]
+
+        # Short wait chunk returns pending=True while still unanswered.
+        status, poll1 = self._request(
+            "POST",
+            "/api/internal/questions/wait",
+            {"sessionId": sid, "questionId": qid3, "waitSec": 0.05},
+            headers=internal,
+        )
+        self.assertEqual(status, 200, poll1)
+        self.assertTrue(poll1["pending"])
+
+        # Answer arrives BETWEEN polls; subsequent /wait collects it immediately without racing.
+        status, ans3 = self._request(
+            "POST",
+            f"/api/sessions/{sid}/user-questions/{qid3}/answer",
+            {"selected": ["Staging"], "answer": "Staging"},
+            headers=auth,
+        )
+        self.assertEqual(status, 200, ans3)
+        status, poll2 = self._request(
+            "POST",
+            "/api/internal/questions/wait",
+            {"sessionId": sid, "questionId": qid3, "waitSec": 1},
+            headers=internal,
+        )
+        self.assertEqual(status, 200, poll2)
+        self.assertFalse(poll2["pending"])
+        self.assertFalse(poll2["cancelled"])
+        self.assertEqual(poll2["answer"], "Staging")
+
+        # 4. Explicit /cancel (used when pi aborts the tool) removes the pending UI card.
+        status, started4 = self._request(
+            "POST",
+            "/api/internal/questions/start",
+            {"sessionId": sid, "question": "Aborted question", "timeoutSec": 10},
+            headers=internal,
+        )
+        self.assertEqual(status, 200, started4)
+        qid4 = started4["id"]
+        self.assertEqual(len(user_questions.list_for_session(sid)), 1)
+        status, cancelled4 = self._request(
+            "POST",
+            "/api/internal/questions/cancel",
+            {"sessionId": sid, "questionId": qid4, "reason": "Aborted"},
+            headers=internal,
+        )
+        self.assertEqual(status, 200, cancelled4)
+        self.assertTrue(cancelled4["cancelled"])
+        self.assertEqual(user_questions.list_for_session(sid), [])
+
+        # 5. Short timeout expires cleanly and clears the card.
+        status, started5 = self._request(
+            "POST",
+            "/api/internal/questions/start",
+            {"sessionId": sid, "question": "Will expire", "timeoutSec": 0.08},
+            headers=internal,
+        )
+        self.assertEqual(status, 200, started5)
+        status, poll5 = self._request(
+            "POST",
+            "/api/internal/questions/wait",
+            {"sessionId": sid, "questionId": started5["id"], "waitSec": 1},
+            headers=internal,
+        )
+        self.assertEqual(status, 200, poll5)
+        self.assertFalse(poll5["pending"])
+        self.assertTrue(poll5["cancelled"])
+        self.assertIn("Timed out", poll5["reason"])
+        self.assertEqual(user_questions.list_for_session(sid), [])
 
         self._request("DELETE", f"/api/sessions/{sid}", headers=auth)
 

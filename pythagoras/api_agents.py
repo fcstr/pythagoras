@@ -34,7 +34,7 @@ from .agents import (
     routines_of,
     set_voice,
 )
-from .db import _db_lock, delete_sessions, get_db, list_agent_sessions, list_all_sessions
+from .db import DATA_DIR, _db_lock, delete_sessions, get_db, list_all_sessions
 from .executors import EXECUTOR_KIND
 from .heartbeat import heartbeat, set_heartbeat, watch_list
 from .httpd import App, Response, error_response
@@ -42,9 +42,46 @@ from .live_events import nanoid
 from .session_manager import sessions
 from .subagents import subagents
 
-# Per-process secret allowing portal-launched pi extensions (e.g. heartbeat
-# `note_activity`) to call loopback `/api/internal/*` endpoints without cookies.
-INTERNAL_TOKEN = secrets.token_hex(32)
+
+def _load_or_create_internal_token() -> str:
+    """Persist the loopback secret under DATA_DIR/run/internal.token (0600) so
+    `pi` processes kept alive by `pythagoras-runner` continue authorizing
+    `/api/internal/*` extension callbacks across portal restarts and live updates.
+    """
+    env_tok = (os.environ.get("PYTHAGORAS_INTERNAL_TOKEN") or "").strip()
+    if env_tok:
+        return env_tok
+    token_path = os.path.join(DATA_DIR, "run", "internal.token")
+    try:
+        os.makedirs(os.path.dirname(token_path), exist_ok=True)
+        if os.path.isfile(token_path):
+            with open(token_path, "r", encoding="utf-8") as f:
+                existing = f.read().strip()
+            if len(existing) >= 32:
+                return existing
+        tok = secrets.token_hex(32)
+        try:
+            fd = os.open(token_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(tok)
+            return tok
+        except FileExistsError:
+            with open(token_path, "r", encoding="utf-8") as f:
+                existing = f.read().strip()
+            if len(existing) >= 32:
+                return existing
+            fd = os.open(token_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(tok)
+            return tok
+    except OSError:
+        return secrets.token_hex(32)
+
+
+# Shared loopback secret allowing portal-launched pi extensions (e.g. heartbeat
+# `note_activity`, `ask_user`, `chat_history`, `subagent`, `kanban_*`) to call
+# `/api/internal/*` endpoints without cookies, persisting across portal restarts.
+INTERNAL_TOKEN = _load_or_create_internal_token()
 
 
 def _failed(e: Exception) -> Response:
@@ -121,6 +158,18 @@ def internal_agent_routes(app: App) -> None:
         return note
 
 
+def _is_agent_conversation(s: dict[str, Any]) -> bool:
+    """Top-level conversations belonging to an agent (direct/channel + listed sidebar chats)."""
+    kind = s.get("kind")
+    if kind not in ("agent", "task"):
+        return False
+    if s.get("parent_id"):
+        return False
+    if kind == "task" and not s.get("listed", 1):
+        return False
+    return True
+
+
 def agents_routes(app: App) -> None:
     def _to_session_api(s: dict) -> dict:
         return {**s, "pinned": bool(s.get("pinned")), "live": sessions.is_running(s["id"])}
@@ -130,7 +179,7 @@ def agents_routes(app: App) -> None:
         all_rows = list_all_sessions()
         counts: dict[str, int] = {}
         for s in all_rows:
-            if s.get("kind") not in ("task", "agent"):
+            if not _is_agent_conversation(s):
                 continue
             owner = resolve_session_agent(s)
             counts[owner["id"]] = counts.get(owner["id"], 0) + 1
@@ -241,7 +290,9 @@ def agents_routes(app: App) -> None:
             channels = get_db().execute("SELECT id, slug, name, kind FROM channels").fetchall()
         by_slug = {c[1]: {"id": c[0], "slug": c[1], "name": c[2], "kind": c[3]} for c in channels}
         out = []
-        for s in list_agent_sessions():
+        for s in list_all_sessions():
+            if not _is_agent_conversation(s):
+                continue
             owner = resolve_session_agent(s)
             if owner["id"] != agent["id"]:
                 continue
@@ -256,7 +307,7 @@ def agents_routes(app: App) -> None:
                     "present": c is not None,
                 }
             out.append({**_to_session_api(s), "channel": channel})
-        return {"agent": agent_to_api(agent), "agentHome": agent["home"], "sessions": out}
+        return {"agent": agent_to_api(agent, len(out)), "agentHome": agent["home"], "sessions": out}
 
     @app.post("/api/agents/:id/sessions")
     def agent_id_sessions_post(req):

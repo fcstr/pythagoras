@@ -588,7 +588,7 @@ def delete_sessions(session_ids: list[str]) -> list[str]:
                 if cid not in seen:
                     seen.add(cid)
                     all_ids.append(cid)
-        d.execute("BEGIN")
+        d.execute("BEGIN IMMEDIATE")
         try:
             for sid in all_ids:
                 d.execute("DELETE FROM canvases WHERE session_id = ?", (sid,))

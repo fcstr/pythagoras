@@ -307,6 +307,23 @@ class FilesAndGitApiTestCase(unittest.TestCase):
         with open(os.path.join(ws, "main.py"), "w") as f:
             f.write("def greet():\n    return 'hi swarm'\n")
 
+        # Tracked working-tree diff must work even if GIT_EXTERNAL_DIFF is set
+        # and on Git versions where `-c diff.external=` would fail.
+        with mock.patch.dict(os.environ, {"GIT_EXTERNAL_DIFF": "/nonexistent-ext-diff"}):
+            st, tracked_diff = self._req("GET", f"/api/sessions/{sid}/git/diff?path=main.py")
+        self.assertEqual(st, 200, tracked_diff)
+        self.assertIn("-    return 'hello'", tracked_diff["diff"])
+        self.assertIn("+    return 'hi swarm'", tracked_diff["diff"])
+
+        # Stage and verify staged tracked diff too, then unstage before stash test.
+        st, _ = self._req("POST", f"/api/sessions/{sid}/git/stage", {"paths": ["main.py"]})
+        self.assertEqual(st, 200)
+        st, staged_diff = self._req("GET", f"/api/sessions/{sid}/git/diff?path=main.py&staged=1")
+        self.assertEqual(st, 200, staged_diff)
+        self.assertIn("+    return 'hi swarm'", staged_diff["diff"])
+        st, _ = self._req("POST", f"/api/sessions/{sid}/git/unstage", {"paths": ["main.py"]})
+        self.assertEqual(st, 200)
+
         st, stashed = self._req("POST", f"/api/sessions/{sid}/git/stash", {"action": "push", "message": "wip"})
         self.assertEqual(st, 200, stashed)
         self.assertEqual(len(stashed["status"]["stashes"]), 1)

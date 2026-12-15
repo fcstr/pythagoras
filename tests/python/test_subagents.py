@@ -250,8 +250,8 @@ class SubagentsApiTestCase(unittest.TestCase):
         gate = threading.Event()
         started_ids: list[str] = []
         started_lock = threading.Lock()
-        parent_callbacks: list[tuple[str, str]] = []
-        steered_msgs: list[tuple[str, str]] = []
+        parent_callbacks: list[tuple[str, str, dict | None]] = []
+        steered_msgs: list[tuple[str, str, dict | None]] = []
 
         def fake_ask(sid: str, msg: str, timeout_ms: int = 0) -> str:
             with started_lock:
@@ -261,9 +261,9 @@ class SubagentsApiTestCase(unittest.TestCase):
 
         def fake_prompt(sid: str, msg: str, options=None) -> None:
             if sid == pid:
-                parent_callbacks.append((sid, msg))
+                parent_callbacks.append((sid, msg, options))
             else:
-                steered_msgs.append((sid, msg))
+                steered_msgs.append((sid, msg, options))
 
         with mock.patch.object(sessions, "ask", side_effect=fake_ask), mock.patch.object(
             sessions, "prompt", side_effect=fake_prompt
@@ -304,7 +304,10 @@ class SubagentsApiTestCase(unittest.TestCase):
             )
             self.assertEqual(status, 200, steered)
             self.assertTrue(steered.get("steered"))
-            self.assertEqual(steered_msgs, [(w1["id"], "Focus on edge cases")])
+            self.assertEqual(
+                steered_msgs,
+                [(w1["id"], "Focus on edge cases", {"streamingBehavior": "steer"})],
+            )
 
             # Stop queued worker W3 before it ever starts!
             status, stopped = self._request(
@@ -328,11 +331,13 @@ class SubagentsApiTestCase(unittest.TestCase):
             self.assertEqual(subagents.pool_stats()["queued"], 0)
             # W3 was cancelled while queued so it never entered fake_ask.
             self.assertNotIn(w3["id"], started_ids)
-            # Parent received structured <subagent-result> messages for W1 and W2!
-            joined = "\n".join(msg for _, msg in parent_callbacks)
+            # Parent received structured <subagent-result> messages queued as followUp!
+            joined = "\n".join(msg for _, msg, _ in parent_callbacks)
             self.assertIn("<subagent-result", joined)
             self.assertIn("Done: Task 1", joined)
             self.assertIn("Done: Task 2", joined)
+            for _, _, opts in parent_callbacks:
+                self.assertEqual(opts, {"streamingBehavior": "followUp"})
 
         self._request("DELETE", f"/api/sessions/{pid}", headers=auth)
 

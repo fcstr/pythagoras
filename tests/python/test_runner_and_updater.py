@@ -177,7 +177,12 @@ class RunnerPersistenceTestCase(unittest.TestCase):
             {"provider": "llama-server=http://10.0.0.157:8080", "model": "qwen4-35b"},
             "/tmp/sess",
         )
-        self.assertEqual(args, ["--mode", "rpc", "--session-dir", "/tmp/sess"])
+        self.assertEqual(
+            args,
+            ["--mode", "rpc", "--session-dir", "/tmp/sess", "--tools", "+read,+bash,+edit,+write,+grep,+find,+ls"],
+        )
+        self.assertNotIn("--provider", args)
+        self.assertNotIn("--model", args)
 
         # Simulate pi rejecting the offline local model on initial set_model,
         # while staying alive so switching to Gemini succeeds.
@@ -484,6 +489,150 @@ class SemverAndUpdaterTestCase(unittest.TestCase):
             upd.update_config({"autoApply": False, "intervalMinutes": 360})
             server.shutdown()
             server.server_close()
+
+    def test_concurrent_cold_start_shares_launch_without_race(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        mgr = SessionManager(runner_socket=None, auto_reconcile=False)
+        mgr._runner = None
+        fake_client = mock.MagicMock(running=True)
+        starts = {"n": 0}
+
+        def slow_start(session_id: str):
+            starts["n"] += 1
+            time.sleep(0.05)
+            with mgr._lock:
+                mgr._live[session_id] = {"client": fake_client, "executor": None}
+            return fake_client
+
+        with mock.patch.object(mgr, "_start_client", side_effect=slow_start):
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                futs = [pool.submit(mgr._ensure_client, "race-session") for _ in range(8)]
+                results = [f.result(timeout=5) for f in futs]
+
+        self.assertEqual(starts["n"], 1)
+        self.assertTrue(all(r is fake_client for r in results))
+
+    def test_unknown_api_route_returns_404_not_spa_html(self) -> None:
+        from pythagoras.app import build_app
+
+        tmp_dist = tempfile.mkdtemp(prefix="pyt-spa-")
+        with open(os.path.join(tmp_dist, "index.html"), "w") as f:
+            f.write("<html><body>SPA</body></html>")
+        app = build_app(tmp_dist)
+        server = make_server(app, 0, "127.0.0.1")
+        port = server.server_address[1]
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("POST", "/api/auth/login", body=b'{"password":"test-secret-pass"}', headers={"Content-Type": "application/json"})
+            r_login = conn.getresponse()
+            cookie = r_login.getheader("Set-Cookie", "").split(";", 1)[0]
+            r_login.read()
+
+            conn.request("GET", "/api/no-such-endpoint", headers={"Cookie": cookie})
+            r_api = conn.getresponse()
+            body_api = json.loads(r_api.read().decode())
+            self.assertEqual(r_api.status, 404)
+            self.assertIn("error", body_api)
+
+            conn.request("GET", "/boards", headers={"Cookie": cookie})
+            r_spa = conn.getresponse()
+            body_spa = r_spa.read().decode()
+            self.assertEqual(r_spa.status, 200)
+            self.assertIn("SPA", body_spa)
+            conn.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+            shutil.rmtree(tmp_dist, ignore_errors=True)
+
+    def test_pi_args_resumes_existing_session_file_or_continues(self) -> None:
+        tmp = tempfile.mkdtemp(prefix="pyt-resume-")
+        try:
+            # Empty session directory -> neither --session nor --continue.
+            fresh_args = _pi_args({}, tmp, host=True)
+            self.assertNotIn("--session", fresh_args)
+            self.assertNotIn("--continue", fresh_args)
+
+            # Create a real .jsonl file in session_dir.
+            sfile = os.path.join(tmp, "2026-12-15T00-00-00-000Z_abc.jsonl")
+            with open(sfile, "w") as f:
+                f.write('{"type":"session","version":3}\n')
+
+            # Recorded existing file -> --session <file> (host mode).
+            host_resume = _pi_args({"sessionFile": sfile}, tmp, host=True)
+            self.assertIn("--session", host_resume)
+            self.assertEqual(host_resume[host_resume.index("--session") + 1], sfile)
+            self.assertNotIn("--continue", host_resume)
+
+            # Recorded existing file -> --session /sessions/<basename> (container mode).
+            ctr_resume = _pi_args(
+                {"sessionFile": sfile},
+                "/sessions",
+                host=False,
+                host_session_dir=tmp,
+            )
+            self.assertIn("--session", ctr_resume)
+            self.assertEqual(
+                ctr_resume[ctr_resume.index("--session") + 1],
+                "/sessions/2026-12-15T00-00-00-000Z_abc.jsonl",
+            )
+
+            # No recorded sessionFile (or stale missing path) when .jsonl exists -> --continue.
+            cont_no_rec = _pi_args({}, tmp, host=True)
+            self.assertIn("--continue", cont_no_rec)
+            cont_stale = _pi_args({"sessionFile": os.path.join(tmp, "missing.jsonl")}, tmp, host=True)
+            self.assertIn("--continue", cont_stale)
+            self.assertNotIn("--session", cont_stale)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_runner_captures_and_persists_session_file_from_get_state(self) -> None:
+        tmp = tempfile.mkdtemp(prefix="pyt-runner-sf-")
+        sock = os.path.join(tmp, "runner-session-file.sock")
+        ws = os.path.join(tmp, "ws")
+        os.makedirs(ws, exist_ok=True)
+        seen_opts: list[dict] = []
+        session_path = os.path.join(tmp, "persisted-session.jsonl")
+
+        class _StateAwareFakeClient(_FakePiClient):
+            def __init__(self) -> None:
+                super().__init__()
+                self._session_file = None
+
+            def get_state(self) -> dict:
+                self._session_file = session_path
+                return {"model": "test-model", "sessionFile": session_path}
+
+        class _RecordingExecutor:
+            def launch(self, opts: dict):
+                seen_opts.append(dict(opts))
+                return _StateAwareFakeClient()
+
+            def cleanup(self, session_id: str) -> None:
+                pass
+
+        runner = RunnerServer(sock, executor_factory=lambda: _RecordingExecutor())
+        runner.start()
+        try:
+            sid = "resume-persist-1"
+            create_session({"id": sid, "title": "Resume Test", "workspace": ws, "executor": "host"})
+            client = RunnerClient(sock)
+            info = client.launch(sid, {"sessionId": sid, "workspacePath": ws})
+            self.assertEqual(info.get("sessionFile"), session_path)
+            self.assertEqual(get_session(sid)["pi_session_file"], session_path)
+
+            # Stop and relaunch -> runner passes recorded pi_session_file automatically.
+            client.stop(sid)
+            info2 = client.launch(sid, {"sessionId": sid, "workspacePath": ws})
+            self.assertEqual(info2.get("sessionFile"), session_path)
+            self.assertEqual(seen_opts[-1].get("sessionFile"), session_path)
+            client.close()
+        finally:
+            runner.shutdown()
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":

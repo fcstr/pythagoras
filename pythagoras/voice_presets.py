@@ -113,7 +113,7 @@ def add_voice(value: dict) -> dict:
 def delete_voice(voice_id: str) -> None:
     read_voice(voice_id)
     db = _db()
-    db.execute("BEGIN")
+    db.execute("BEGIN IMMEDIATE")
     try:
         row = db.execute("SELECT value FROM settings WHERE key = 'voice'").fetchone()
         if row is not None:

@@ -236,7 +236,12 @@ class RemotePiClient:
         return self._runner.rpc(self._session_id, type_, params, timeout_ms)
 
     def prompt(self, message: str, options: Optional[dict] = None) -> None:
-        res = self.send("prompt", {"message": message})
+        payload: dict[str, Any] = {"message": message}
+        opts = options or {}
+        behavior = opts.get("streamingBehavior")
+        if behavior in ("steer", "followUp"):
+            payload["streamingBehavior"] = behavior
+        res = self.send("prompt", payload)
         if res.get("success") is False:
             raise PiError(res.get("error") or "pi rejected the prompt")
 
@@ -254,7 +259,12 @@ class RemotePiClient:
         return res.get("data")
 
     def get_state(self) -> dict:
-        return self._data("get_state")
+        data = self._data("get_state")
+        if isinstance(data, dict):
+            sf = data.get("sessionFile")
+            if isinstance(sf, str) and sf.strip():
+                self._session_file = sf.strip()
+        return data
 
     def get_stats(self) -> dict:
         return self._data("get_session_stats")

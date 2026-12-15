@@ -87,6 +87,7 @@ def _gh_bin() -> Optional[str]:
 
 def _base_env(*, read_only: bool) -> dict[str, str]:
     env = dict(os.environ)
+    env.pop("GIT_EXTERNAL_DIFF", None)
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["GIT_PAGER"] = "cat"
     env["LC_ALL"] = "C"
@@ -109,7 +110,7 @@ def _run_git(
 ) -> subprocess.CompletedProcess:
     cmd = [_git_bin(), "-c", "core.quotepath=false"]
     if safe_diff:
-        cmd.extend(["-c", "diff.external=", "-c", "diff.mnemonicPrefix=false", "-c", "core.fsmonitor=false"])
+        cmd.extend(["-c", "diff.mnemonicPrefix=false", "-c", "core.fsmonitor=false"])
     cmd.extend(args)
     try:
         cp = subprocess.run(
@@ -475,19 +476,19 @@ def get_diff(
     if stash_ref:
         if not re.match(r"^stash@\{\d+\}$", stash_ref):
             raise GitError("Invalid stash reference", 400, "invalid")
-        args = ["stash", "show", "-p", "--no-color", stash_ref]
+        args = ["stash", "show", "-p", "--no-color", "--no-ext-diff", stash_ref]
         if clean_path:
             args.extend(["--", clean_path])
     elif commit:
         if not re.match(r"^[0-9a-fA-F]{4,40}$", commit):
             raise GitError("Invalid commit hash", 400, "invalid")
-        args = ["show", "--format=", "--first-parent", "--no-color", commit]
+        args = ["show", "--format=", "--first-parent", "--no-color", "--no-ext-diff", commit]
         if clean_path:
             args.extend(["--", clean_path])
     elif base:
         if base.startswith("-") or "\x00" in base or ".." in base:
             raise GitError("Invalid base ref", 400, "invalid")
-        args = ["diff", "--no-color", f"{base}...HEAD"]
+        args = ["diff", "--no-color", "--no-ext-diff", f"{base}...HEAD"]
         if clean_path:
             args.extend(["--", clean_path])
     else:
@@ -502,7 +503,7 @@ def get_diff(
             )
             if untracked_cp.returncode == 0 and untracked_cp.stdout.strip():
                 return _synthetic_untracked_diff(folder, clean_path)
-        args = ["diff", "--no-color"]
+        args = ["diff", "--no-color", "--no-ext-diff"]
         if staged:
             args.append("--cached")
         if clean_path:
