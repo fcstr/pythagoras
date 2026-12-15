@@ -43,6 +43,8 @@ EPHEMERAL_EVENTS = {
     "extension_ui_request",
     "extension_ui_cancel",
     "portal_prefill",
+    "portal_queue",
+    "portal_events_removed",
     "subagent_update",
     "user_question_request",
     "user_question_cancel",
@@ -239,13 +241,30 @@ class RunnerServer:
             update_session(session_id, {"pi_session_file": file})
 
         remember_session_file()
+        timing = {"first_token_at": None}
 
         def on_event(msg: dict) -> None:
             remember_session_file()
-            self._record(session_id, msg.get("type"), msg)
-            if msg.get("type") == "agent_start":
+            mtype = msg.get("type")
+            if mtype == "message_update":
+                inner = msg.get("assistantMessageEvent") or {}
+                if timing["first_token_at"] is None and inner.get("type") in ("text_delta", "thinking_delta"):
+                    timing["first_token_at"] = int(time.time() * 1000)
+            elif mtype == "message_end":
+                if (msg.get("message") or {}).get("role") == "assistant":
+                    ended_at = int(time.time() * 1000)
+                    msg = {
+                        **msg,
+                        "endedAt": ended_at,
+                        **({"firstTokenAt": timing["first_token_at"]} if timing["first_token_at"] is not None else {}),
+                    }
+                    timing["first_token_at"] = None
+            elif mtype in ("agent_start", "agent_settled"):
+                timing["first_token_at"] = None
+            self._record(session_id, mtype, msg)
+            if mtype == "agent_start":
                 self._mark(session_id, "running")
-            if msg.get("type") == "agent_settled":
+            if mtype == "agent_settled":
                 self._mark(session_id, "idle")
 
         def on_stderr(chunk: str) -> None:

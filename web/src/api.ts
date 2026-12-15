@@ -375,6 +375,46 @@ export const api = {
   renameSession: (id: string, title: string) =>
     json<Session>(`/api/sessions/${id}`, { method: "PATCH", body: JSON.stringify({ title }) }),
   deleteSession: (id: string) => json<{ ok: true }>(`/api/sessions/${id}`, { method: "DELETE" }),
+  bulkDeleteSessions: (ids: string[]) =>
+    json<{ ok: true; deleted: string[] }>("/api/sessions/bulk-delete", {
+      method: "POST",
+      body: JSON.stringify({ ids }),
+    }),
+  deleteMessage: (sessionId: string, seq: number) =>
+    json<{ ok: true; removed: number; from: number; to: number | null }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/messages/${seq}`,
+      { method: "DELETE" }
+    ),
+  editMessage: (sessionId: string, seq: number, message: string) =>
+    json<{ ok: true; status: string }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/messages/${seq}/edit`,
+      { method: "POST", body: JSON.stringify({ message }) }
+    ),
+  sessionQueue: (sessionId: string) =>
+    json<{ queued: QueuedPrompt[] }>(`/api/sessions/${encodeURIComponent(sessionId)}/queue`),
+  editQueuedPrompt: (
+    sessionId: string,
+    seq: number,
+    message: string,
+    deliver?: "steer" | "followUp"
+  ) =>
+    json<{ ok: true; queued: QueuedPrompt[] }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/queued/${seq}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ message, ...(deliver ? { deliver } : {}) }),
+      }
+    ),
+  removeQueuedPrompt: (sessionId: string, seq: number) =>
+    json<{ ok: true; queued: QueuedPrompt[] }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/queued/${seq}`,
+      { method: "DELETE" }
+    ),
+  sendQueuedPromptNow: (sessionId: string, seq: number) =>
+    json<{ ok: true; status: string; queued: QueuedPrompt[] }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/queued/${seq}/send`,
+      { method: "POST" }
+    ),
   prompt: (
     id: string,
     message: string,
@@ -1806,6 +1846,13 @@ export interface GuardState {
       excerpt?: string;
     }[];
   }[];
+}
+
+export interface QueuedPrompt {
+  seq: number;
+  message: string;
+  deliver: "steer" | "followUp";
+  voice?: boolean;
 }
 
 export interface SessionGuardState {

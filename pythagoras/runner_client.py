@@ -289,6 +289,12 @@ class RemotePiClient:
     def abort(self) -> None:
         self._runner.abort(self._session_id)
 
+    def clear_queue(self) -> dict:
+        res = self.send("clear_queue")
+        if res.get("success") is False:
+            raise PiError(res.get("error") or "pi rejected 'clear_queue'")
+        return res.get("data") or {}
+
     def dispose(self) -> None:
         self._disposed = True
         self._runner.stop(self._session_id)

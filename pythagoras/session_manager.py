@@ -19,8 +19,11 @@ from typing import Any, Callable, Optional
 
 from .db import (
     append_event,
+    delete_event,
+    delete_event_range,
     get_session,
     get_settings,
+    list_session_prompts,
     mark_orphaned_sessions_interrupted,
     browser_allowed,
     browser_allowlist,
@@ -33,6 +36,7 @@ from .pi_builtins import find_server_builtin, run_builtin
 from .projects import remove_session_files
 from .runner import default_socket_path, is_socket_alive
 from .runner_client import RemotePiClient, RunnerClient, spawn_detached_runner
+from .session_edit import cut_pi_session_file, resolve_session_file
 
 # Thinking markers that escape into the answer.
 #
@@ -81,6 +85,9 @@ EPHEMERAL_EVENTS = {
     # Prefill progress: a hundred rows per long prompt, and meaningless once the
     # answer has arrived. Delivered to whoever is watching, never stored.
     "portal_prefill",
+    # Editable prompt queue snapshot and live event-deletion notifications.
+    "portal_queue",
+    "portal_events_removed",
     # Live subagent status transitions pushed to the parent chat's SSE listeners.
     "subagent_update",
     # Interactive QuestionCard requests/cancellations (also queryable via HTTP on reload).
@@ -92,6 +99,14 @@ EPHEMERAL_EVENTS = {
 
 SETTLE_TIMEOUT_MS = 15 * 60_000
 COMPACT_SETTLE_MS = 60_000
+
+
+class SessionEditError(RuntimeError):
+    """Typed failure for message edit/delete and prompt-queue mutations."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
 
 
 class SessionManager:
@@ -115,6 +130,8 @@ class SessionManager:
         # Busy sessions queued to drop their pi process once their current turn settles
         # (used when toggling the OS sandbox so tools switch cleanly).
         self._pending_reload: set[str] = set()
+        # Prompts queued while a session was already running: session_id -> [{seq, message, deliver, voice}]
+        self._queued: dict[str, list[dict[str, Any]]] = {}
         # Optional external runner daemon so `pi` sessions survive portal restarts.
         self._runner: Optional[RunnerClient] = None
         self._runner_version: Optional[str] = None
@@ -245,7 +262,15 @@ class SessionManager:
 
     def _on_runner_event(self, session_id: str, row: dict) -> None:
         self._emit(f"session:{session_id}", row)
-        if row.get("type") == "agent_settled":
+        rtype = row.get("type")
+        if rtype == "queue_update":
+            try:
+                payload = json.loads(row.get("payload") or "{}")
+            except ValueError:
+                payload = {}
+            self._sync_queue_from_pi(session_id, payload)
+        elif rtype == "agent_settled":
+            self._clear_tracked_queue(session_id)
             self._maybe_deferred_reload(session_id)
 
     def _maybe_deferred_reload(self, session_id: str) -> None:
@@ -348,21 +373,23 @@ class SessionManager:
             update_session(session_id, {"status": status})
         self._record(session_id, "portal_status", {"status": status})
 
-    def _record(self, session_id: str, type_: str, payload: Any) -> None:
+    def _record(self, session_id: str, type_: str, payload: Any) -> Optional[dict]:
         """Stream updates in memory; persist completed messages and lifecycle metadata."""
         if type_ in EPHEMERAL_EVENTS:
             # Still deliver it to anyone attached right now, with a negative seq so
             # it can never be confused with a stored event during replay.
             import time
-            self._emit(f"session:{session_id}", {
+            row = {
                 "seq": -int(time.time() * 1000),
                 "session_id": session_id,
                 "type": type_,
                 "payload": json.dumps(payload),
-            })
-            return
+            }
+            self._emit(f"session:{session_id}", row)
+            return row
         row = self._stream.record(session_id, type_, payload)
         self._emit(f"session:{session_id}", row)
+        return row
 
     # --- client lifecycle ---
 
@@ -517,19 +544,41 @@ class SessionManager:
             update_session(session_id, {"pi_session_file": file})
 
         remember_session_file()
+        timing = {"first_token_at": None}
 
         def on_event(msg):
+            import time as _time
+
             remember_session_file()
-            self._record(session_id, msg.get("type"), msg)
+            mtype = msg.get("type")
+            if mtype == "message_update":
+                inner = msg.get("assistantMessageEvent") or {}
+                if timing["first_token_at"] is None and inner.get("type") in ("text_delta", "thinking_delta"):
+                    timing["first_token_at"] = int(_time.time() * 1000)
+            elif mtype == "message_end":
+                if (msg.get("message") or {}).get("role") == "assistant":
+                    ended_at = int(_time.time() * 1000)
+                    msg = {
+                        **msg,
+                        "endedAt": ended_at,
+                        **({"firstTokenAt": timing["first_token_at"]} if timing["first_token_at"] is not None else {}),
+                    }
+                    timing["first_token_at"] = None
+            elif mtype in ("agent_start", "agent_settled"):
+                timing["first_token_at"] = None
+            self._record(session_id, mtype, msg)
+            if mtype == "queue_update":
+                self._sync_queue_from_pi(session_id, msg)
             # Status follows pi's own run state rather than being guessed at.
             # agent_start covers a run nobody here asked for — a queued follow-up
             # picked up on its own, a routine, a message through a channel.
-            if msg.get("type") == "agent_start":
+            if mtype == "agent_start":
                 self._mark(session_id, "running")
             # agent_settled, not agent_end: agent_end fires once per agent run, and
             # a run is followed by retries, auto-compaction and any queued message,
             # all of it still the model working.
-            if msg.get("type") == "agent_settled":
+            if mtype == "agent_settled":
+                self._clear_tracked_queue(session_id)
                 self._mark(session_id, "idle")
                 self._maybe_deferred_reload(session_id)
 
@@ -581,6 +630,7 @@ class SessionManager:
     def prompt(self, session_id: str, message: str, options: Optional[dict] = None) -> None:
         """Submit a prompt. Returns as soon as pi accepts it; the run continues
         regardless of what the browser does next."""
+        was_running = (get_session(session_id) or {}).get("status") == "running"
         self._mark(session_id, "running")
         # A session mid-compaction is detached from agent events, and a prompt
         # started there is invisible.
@@ -589,7 +639,7 @@ class SessionManager:
         # already claimed the session. Reclaim it.
         self._mark(session_id, "running")
         try:
-            self._submit(session_id, message, options or {})
+            self._submit(session_id, message, {**(options or {}), "_wasRunning": was_running})
         except Exception as e:
             update_session(session_id, {"status": "error", "last_error": str(e)})
             self._record(session_id, "portal_status", {"status": "error", "error": str(e)})
@@ -621,16 +671,204 @@ class SessionManager:
             threading.Thread(target=run, daemon=True).start()
             return
 
+        was_running = bool(options.get("_wasRunning"))
+        prompt_row: Optional[dict] = None
         if not is_command:
             payload: dict[str, Any] = {"message": message}
             if options.get("voice"):
                 payload["voice"] = True
-            self._record(session_id, "portal_prompt", payload)
+            prompt_row = self._record(session_id, "portal_prompt", payload)
         client.prompt(message, options)
+        if not is_command and was_running and prompt_row and isinstance(prompt_row.get("seq"), int):
+            deliver = options.get("streamingBehavior")
+            if deliver not in ("steer", "followUp"):
+                deliver = "followUp"
+            with self._lock:
+                q = self._queued.setdefault(session_id, [])
+                q.append({
+                    "seq": prompt_row["seq"],
+                    "message": message,
+                    "deliver": deliver,
+                    "voice": bool(options.get("voice")),
+                })
+                snap = [dict(x) for x in q]
+            self._record(session_id, "portal_queue", {"queued": snap})
         # A slash command completes inside prompt() without ever starting an
         # agent turn, so no agent_settled arrives to clear the status.
         if client.is_idle():
+            self._clear_tracked_queue(session_id)
             self._mark(session_id, "idle")
+
+    # --- editable prompt queue ---
+
+    def queued_prompts(self, session_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            return [dict(item) for item in self._queued.get(session_id, [])]
+
+    def _emit_queue(self, session_id: str) -> None:
+        self._record(session_id, "portal_queue", {"queued": self.queued_prompts(session_id)})
+
+    def _clear_tracked_queue(self, session_id: str) -> None:
+        with self._lock:
+            had = bool(self._queued.pop(session_id, None))
+        if had:
+            self._record(session_id, "portal_queue", {"queued": []})
+
+    def _sync_queue_from_pi(self, session_id: str, msg: dict[str, Any]) -> None:
+        steering = [str(x) for x in (msg.get("steering") or []) if isinstance(x, str)]
+        follow_up = [str(x) for x in (msg.get("followUp") or []) if isinstance(x, str)]
+        pool = list(steering) + list(follow_up)
+        changed = False
+        with self._lock:
+            cur = self._queued.get(session_id)
+            if not cur:
+                return
+            kept: list[dict[str, Any]] = []
+            for item in cur:
+                text = item["message"]
+                if text in pool:
+                    pool.remove(text)
+                    kept.append(item)
+                else:
+                    changed = True
+            if kept:
+                self._queued[session_id] = kept
+            else:
+                self._queued.pop(session_id, None)
+        if changed:
+            self._emit_queue(session_id)
+
+    def _mutate_queue(
+        self,
+        session_id: str,
+        seq: int,
+        *,
+        mode: str,
+        new_message: Optional[str] = None,
+        new_deliver: Optional[str] = None,
+    ) -> list[dict[str, Any]]:
+        with self._lock:
+            cur = [dict(x) for x in self._queued.get(session_id, [])]
+        idx = next((i for i, x in enumerate(cur) if x["seq"] == seq), -1)
+        if idx < 0:
+            raise SessionEditError("busy", "That message has already been picked up by the agent.")
+        if mode == "edit":
+            cleaned = (new_message or "").strip()
+            if not cleaned:
+                raise SessionEditError("empty", "Message cannot be empty.")
+
+        client = self._ensure_client(session_id)
+        try:
+            client.clear_queue()
+        except Exception as e:
+            raise SessionEditError("unsupported", f"Could not update queue: {e}") from e
+
+        with self._lock:
+            self._queued.pop(session_id, None)
+        for item in cur:
+            delete_event(item["seq"])
+            self._record(session_id, "portal_events_removed", {"from": item["seq"], "to": item["seq"] + 1})
+
+        chosen = cur[idx]
+        rest = cur[:idx] + cur[idx + 1:]
+
+        if mode == "remove":
+            to_requeue = rest
+            send_first = None
+        elif mode == "edit":
+            chosen = {
+                **chosen,
+                "message": (new_message or "").strip(),
+                "deliver": new_deliver if new_deliver in ("steer", "followUp") else chosen["deliver"],
+            }
+            to_requeue = cur[:idx] + [chosen] + cur[idx + 1:]
+            send_first = None
+        elif mode == "send":
+            send_first = chosen
+            to_requeue = rest
+        else:
+            raise SessionEditError("invalid", f"Unknown queue mode: {mode}")
+
+        if send_first is not None:
+            self.abort(session_id)
+            self.prompt(
+                session_id,
+                send_first["message"],
+                {"voice": send_first["voice"]} if send_first.get("voice") else {},
+            )
+
+        for item in to_requeue:
+            deliver = "followUp" if send_first is not None else item["deliver"]
+            opts: dict[str, Any] = {"streamingBehavior": deliver}
+            if item.get("voice"):
+                opts["voice"] = True
+            self.prompt(session_id, item["message"], opts)
+
+        self._emit_queue(session_id)
+        return self.queued_prompts(session_id)
+
+    def remove_queued(self, session_id: str, seq: int) -> list[dict[str, Any]]:
+        return self._mutate_queue(session_id, seq, mode="remove")
+
+    def edit_queued(
+        self,
+        session_id: str,
+        seq: int,
+        message: str,
+        deliver: Optional[str] = None,
+    ) -> list[dict[str, Any]]:
+        return self._mutate_queue(session_id, seq, mode="edit", new_message=message, new_deliver=deliver)
+
+    def send_queued_now(self, session_id: str, seq: int) -> list[dict[str, Any]]:
+        return self._mutate_queue(session_id, seq, mode="send")
+
+    # --- editing & deleting past messages ---
+
+    def _locate_prompt_turn(self, session_id: str, seq: int) -> tuple[int, Optional[int]]:
+        prompts = list_session_prompts(session_id)
+        idx = next((i for i, p in enumerate(prompts) if p["seq"] == seq), -1)
+        if idx < 0:
+            raise SessionEditError("missing", "Message not found in this conversation.")
+        next_seq = prompts[idx + 1]["seq"] if idx + 1 < len(prompts) else None
+        return idx, next_seq
+
+    def delete_message(self, session_id: str, seq: int) -> dict[str, Any]:
+        session = get_session(session_id)
+        if not session:
+            raise SessionEditError("missing", "Unknown session.")
+        if self.is_busy(session_id):
+            raise SessionEditError("busy", "Stop the running turn before deleting messages.")
+        turn_idx, next_seq = self._locate_prompt_turn(session_id, seq)
+
+        if self.is_running(session_id):
+            self.stop(session_id)
+
+        sfile = resolve_session_file(SESSION_ROOT, session_id, session.get("pi_session_file"))
+        cut_pi_session_file(sfile, turn_idx, scope="turn")
+        removed = delete_event_range(session_id, seq, next_seq)
+        self._record(session_id, "portal_events_removed", {"from": seq, "to": next_seq})
+        return {"ok": True, "removed": removed, "from": seq, "to": next_seq}
+
+    def edit_message(self, session_id: str, seq: int, new_message: str) -> dict[str, Any]:
+        session = get_session(session_id)
+        if not session:
+            raise SessionEditError("missing", "Unknown session.")
+        cleaned = (new_message or "").strip()
+        if not cleaned:
+            raise SessionEditError("empty", "Message cannot be empty.")
+        if self.is_busy(session_id):
+            raise SessionEditError("busy", "Stop the running turn before editing messages.")
+        turn_idx, _ = self._locate_prompt_turn(session_id, seq)
+
+        if self.is_running(session_id):
+            self.stop(session_id)
+
+        sfile = resolve_session_file(SESSION_ROOT, session_id, session.get("pi_session_file"))
+        cut_pi_session_file(sfile, turn_idx, scope="tail")
+        delete_event_range(session_id, seq, None)
+        self._record(session_id, "portal_events_removed", {"from": seq, "to": None})
+        self.prompt(session_id, cleaned)
+        return {"ok": True, "status": "running"}
 
     def _looks_like_command(self, client, message: str) -> bool:
         """True when the message invokes a command pi actually knows about."""
@@ -923,6 +1161,7 @@ class SessionManager:
         from .user_questions import user_questions
 
         user_questions.cancel_session(session_id)
+        self._clear_tracked_queue(session_id)
         was_running = bool((get_session(session_id) or {}).get("status") == "running")
 
         settled = threading.Event()

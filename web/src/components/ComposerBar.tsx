@@ -28,6 +28,33 @@ const DEFAULT_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max
  * refetched when somebody asks — a model list does not change on its own.
  */
 const CATALOGUE_KEY = "modelCatalogue.v2";
+const LEVELS_KEY = "pythagoras.thinkingLevels";
+
+function readLevelsCache(): Record<string, string[]> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LEVELS_KEY) || "{}");
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  } catch {
+    return {};
+  }
+}
+
+function cachedLevelsFor(provider?: string | null, model?: string | null): string[] {
+  const key = `${provider ?? ""}:${model ?? ""}`;
+  const known = readLevelsCache()[key];
+  return Array.isArray(known) && known.length ? known : DEFAULT_LEVELS;
+}
+
+function saveLevelsFor(provider: string | undefined, model: string | undefined, levels: string[]) {
+  if (!model || !levels.length) return;
+  try {
+    const map = readLevelsCache();
+    map[`${provider ?? ""}:${model}`] = levels;
+    localStorage.setItem(LEVELS_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function cachedModels(): PiModel[] {
   try {
@@ -135,7 +162,7 @@ export function ComposerBar({
       model: { id: s.model ?? "", name: s.model ?? "default", provider: s.provider ?? "" },
       thinkingLevel: s.thinking_level ?? "medium",
     },
-    thinking: { levels: DEFAULT_LEVELS },
+    thinking: { levels: cachedLevelsFor(s.provider, s.model) },
     models: { models: cachedModels() },
     stats: null,
   });
@@ -246,6 +273,9 @@ export function ComposerBar({
       .then((next) => {
         setCfg(next);
         cacheModels(next.models?.models ?? []);
+        if (next.thinking?.levels?.length) {
+          saveLevelsFor(next.state.model.provider, next.state.model.id, next.thinking.levels);
+        }
       })
       .catch((e) => {
         setConfigError(e instanceof Error ? e.message : String(e));
@@ -348,7 +378,52 @@ export function ComposerBar({
     }
   };
 
-  const levels = cfg.thinking.levels ?? [];
+  const levels = cfg.thinking.levels?.length ? cfg.thinking.levels : DEFAULT_LEVELS;
+  const lastNonOffRef = useRef<string>("medium");
+  useEffect(() => {
+    if (cfg.state.thinkingLevel && cfg.state.thinkingLevel !== "off") {
+      lastNonOffRef.current = cfg.state.thinkingLevel;
+    }
+    if (cfg.live && cfg.thinking?.levels?.length) {
+      saveLevelsFor(cfg.state.model.provider, cfg.state.model.id, cfg.thinking.levels);
+    }
+  }, [cfg.state.thinkingLevel, cfg.state.model.provider, cfg.state.model.id, cfg.live, cfg.thinking?.levels]);
+
+  const offLevel = levels.includes("off") ? "off" : null;
+  const nonOffLevels = levels.filter((l) => l !== "off");
+  const isBinaryThinking = Boolean(offLevel && nonOffLevels.length === 1);
+  const thinkingOn = cfg.state.thinkingLevel !== "off";
+
+  const setThinkingLevel = async (level: string) => {
+    if (!level || level === cfg.state.thinkingLevel) {
+      setDragEffort(null);
+      return;
+    }
+    setBusy(true);
+    setConfigError(null);
+    try {
+      await api.setConfig(sessionId, { thinkingLevel: level });
+      await load();
+    } catch (e) {
+      setConfigError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+      setDragEffort(null);
+    }
+  };
+
+  const toggleThinkingBinary = () => {
+    if (!offLevel || nonOffLevels.length === 0) return;
+    if (thinkingOn) {
+      void setThinkingLevel(offLevel);
+    } else {
+      const target = nonOffLevels.includes(lastNonOffRef.current)
+        ? lastNonOffRef.current
+        : nonOffLevels[Math.min(1, nonOffLevels.length - 1)] ?? nonOffLevels[0];
+      void setThinkingLevel(target);
+    }
+  };
+
   const serverEffort = Math.max(0, levels.indexOf(cfg.state.thinkingLevel));
   // While dragging, the slider follows the pointer rather than the server. It
   // used to be disabled during the request, which dropped pointer capture and
@@ -398,17 +473,46 @@ export function ComposerBar({
             {shortName(cfg.state.model)}
           </span>
         </button>
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => setOpen(open === "effort" ? null : "effort")}
-          className={`rounded-lg px-2 py-1 capitalize transition disabled:opacity-50 ${
-            open === "effort" ? "bg-fg/10 text-fg" : "text-fg-subtle hover:bg-fg/5 hover:text-fg-muted"
-          }`}
-          title="Effort / thinking level"
-        >
-          {cfg.state.thinkingLevel}
-        </button>
+        {isBinaryThinking ? (
+          <button
+            type="button"
+            role="switch"
+            aria-checked={thinkingOn}
+            disabled={busy}
+            onClick={toggleThinkingBinary}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-1 transition disabled:opacity-50 ${
+              thinkingOn
+                ? "bg-warn/12 text-warn hover:bg-warn/20"
+                : "text-fg-subtle hover:bg-fg/5 hover:text-fg-muted"
+            }`}
+            title={thinkingOn ? "Thinking is on (click to turn off)" : "Thinking is off (click to turn on)"}
+          >
+            <span>Thinking</span>
+            <span
+              className={`relative h-3.5 w-6 rounded-full transition ${
+                thinkingOn ? "bg-warn" : "bg-raised ring-1 ring-inset ring-line"
+              }`}
+            >
+              <span
+                className={`absolute top-0.5 h-2.5 w-2.5 rounded-full bg-white transition-all ${
+                  thinkingOn ? "left-3" : "left-0.5"
+                }`}
+              />
+            </span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => setOpen(open === "effort" ? null : "effort")}
+            className={`rounded-lg px-2 py-1 capitalize transition disabled:opacity-50 ${
+              open === "effort" ? "bg-fg/10 text-fg" : "text-fg-subtle hover:bg-fg/5 hover:text-fg-muted"
+            }`}
+            title="Effort / thinking level"
+          >
+            {cfg.state.thinkingLevel}
+          </button>
+        )}
         <button
           type="button"
           disabled={busy}
@@ -626,9 +730,35 @@ export function ComposerBar({
       {/* Effort */}
       {open === "effort" && levels.length > 0 && (
         <div className="absolute bottom-full right-0 mb-2 w-72 rounded-xl border border-line bg-surface p-3 shadow-pop">
-          <p className="text-sm text-fg-muted">
-            Effort <span className="capitalize text-fg">{levels[effortIndex] ?? cfg.state.thinkingLevel}</span>
-          </p>
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-sm text-fg-muted">
+              Effort <span className="capitalize text-fg">{levels[effortIndex] ?? cfg.state.thinkingLevel}</span>
+            </p>
+            {offLevel && nonOffLevels.length > 0 && (
+              <button
+                type="button"
+                role="switch"
+                aria-checked={thinkingOn}
+                disabled={busy}
+                onClick={toggleThinkingBinary}
+                className="inline-flex items-center gap-1.5 text-[11px] text-fg-muted hover:text-fg disabled:opacity-50"
+                title="Toggle thinking on or off"
+              >
+                <span>{thinkingOn ? "On" : "Off"}</span>
+                <span
+                  className={`relative h-4 w-7 rounded-full transition ${
+                    thinkingOn ? "bg-warn" : "bg-raised ring-1 ring-inset ring-line"
+                  }`}
+                >
+                  <span
+                    className={`absolute top-0.5 h-3 w-3 rounded-full bg-white transition-all ${
+                      thinkingOn ? "left-3.5" : "left-0.5"
+                    }`}
+                  />
+                </span>
+              </button>
+            )}
+          </div>
           <div className="mt-3 flex justify-between text-[11px] text-fg-subtle">
             <span>Faster</span>
             <span>Smarter</span>
