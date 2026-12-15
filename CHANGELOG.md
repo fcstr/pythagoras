@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.9 (2026-12-15)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Other Changes
+* fix: keep runner daemon in sync across live updates, add model discovery, and add update toast by @fcstr in https://github.com/fcstr/pythagoras/pull/40
+* test: assert post-update toast in updater browser e2e test by @fcstr in https://github.com/fcstr/pythagoras/pull/42
+
+
+**Full Changelog**: https://github.com/fcstr/pythagoras/compare/v0.1.8...v0.1.9
+
 ## 0.1.8 (2026-12-15)
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
