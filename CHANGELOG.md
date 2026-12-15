@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.7 (2026-12-15)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Other Changes
+* fix: resolve 12 runtime, runner, session-resume, and UX bugs by @fcstr in https://github.com/fcstr/pythagoras/pull/36
+
+
+**Full Changelog**: https://github.com/fcstr/pythagoras/compare/v0.1.6...v0.1.7
+
 ## 0.1.6 (2026-12-14)
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
