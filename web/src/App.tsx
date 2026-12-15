@@ -1,5 +1,6 @@
 import { appendLiveEvent, resetLiveEvents } from "./live-events";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { LuMenu, LuX } from "react-icons/lu";
 import { Navigate, Route, Routes, useNavigate, useParams } from "react-router-dom";
 import { api, type PortalEvent, type Session, type SessionStatus } from "./api";
 import { Sidebar } from "./components/Sidebar";
@@ -85,6 +86,16 @@ function Shell({
   // URLs still have to open — the Agent and Routines pages link straight to
   // them, and without this those links landed on the empty state.
   const [other, setOther] = useState<Session | null>(null);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMobileMenuOpen(false);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [mobileMenuOpen]);
   const [executor, setExecutor] = useState("host");
   // Asked once: the browser is optional, and the answer only changes when
   // somebody starts or stops a container.
@@ -273,51 +284,108 @@ function Shell({
 
   const active = listed ?? (other?.id === sessionId ? other : null);
 
-  return (
-    <div className="flex h-screen bg-canvas">
-      <Sidebar
-        sessions={sessions}
-        places={places}
-        unreadNotes={unreadNotes}
-        executor={executor}
-        activeId={sessionId ?? null}
-        view={view}
-        hasBrowser={hasBrowser}
-        onNavigate={(to) => navigate(`/${to}`)}
-        onOpenFolder={(key) => navigate(`/sessions?folder=${encodeURIComponent(key)}`)}
-        onSelect={(id) => navigate(`/s/${id}`)}
-        onNewChat={startChat}
-        onDelete={async (id) => {
-          try {
-            await api.deleteSession(id);
-            const list = await refreshSessions();
-            if (sessionId === id) navigate(list[0] ? `/s/${list[0].id}` : "/", { replace: true });
-          } catch (e) {
-            setError(String(e));
-          }
-        }}
-        onRename={async (id, title) => {
-          try {
-            await api.renameSession(id, title);
-            refreshSessions().catch(() => {});
-          } catch (e) {
-            setError(String(e));
-          }
-        }}
-        onPin={async (id, pinned) => {
-          try {
-            await api.pinSession(id, pinned);
-            refreshSessions().catch(() => {});
-          } catch (e) {
-            setError(String(e));
-          }
-        }}
-        onOpenSettings={() =>
-          navigate(sessionId ? `/s/${sessionId}/settings/general` : "/settings/general")
+  const sidebarNode = (
+    <Sidebar
+      sessions={sessions}
+      places={places}
+      unreadNotes={unreadNotes}
+      executor={executor}
+      activeId={sessionId ?? null}
+      view={view}
+      hasBrowser={hasBrowser}
+      onNavigate={(to) => {
+        setMobileMenuOpen(false);
+        navigate(`/${to}`);
+      }}
+      onOpenFolder={(key) => {
+        setMobileMenuOpen(false);
+        navigate(`/sessions?folder=${encodeURIComponent(key)}`);
+      }}
+      onSelect={(id) => {
+        setMobileMenuOpen(false);
+        navigate(`/s/${id}`);
+      }}
+      onNewChat={async (ws, agentId) => {
+        setMobileMenuOpen(false);
+        await startChat(ws, agentId);
+      }}
+      onDelete={async (id) => {
+        try {
+          await api.deleteSession(id);
+          const list = await refreshSessions();
+          if (sessionId === id) navigate(list[0] ? `/s/${list[0].id}` : "/", { replace: true });
+        } catch (e) {
+          setError(String(e));
         }
-      />
+      }}
+      onRename={async (id, title) => {
+        try {
+          await api.renameSession(id, title);
+          refreshSessions().catch(() => {});
+        } catch (e) {
+          setError(String(e));
+        }
+      }}
+      onPin={async (id, pinned) => {
+        try {
+          await api.pinSession(id, pinned);
+          refreshSessions().catch(() => {});
+        } catch (e) {
+          setError(String(e));
+        }
+      }}
+      onOpenSettings={() => {
+        setMobileMenuOpen(false);
+        navigate(sessionId ? `/s/${sessionId}/settings/general` : "/settings/general");
+      }}
+    />
+  );
 
-      <main className="flex min-w-0 flex-1 flex-col">
+  return (
+    <div className="flex h-[100dvh] bg-canvas">
+      {/* Desktop sidebar */}
+      <div className="hidden md:flex">{sidebarNode}</div>
+
+      {/* Mobile slide-over sidebar drawer */}
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-50 flex md:hidden">
+          <div
+            className="fixed inset-0 bg-canvas/75 backdrop-blur-xs"
+            onClick={() => setMobileMenuOpen(false)}
+          />
+          <div className="relative z-10 flex h-full max-w-[85vw] shadow-pop">
+            {sidebarNode}
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(false)}
+              aria-label="Close navigation menu"
+              className="absolute right-2 top-3 z-20 grid h-8 w-8 place-items-center rounded-lg bg-surface/90 text-fg-muted hover:text-fg"
+            >
+              <LuX className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        {/* Compact mobile top navigation bar */}
+        <div className="flex shrink-0 items-center gap-2 border-b border-line bg-surface px-3 py-2 md:hidden">
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(true)}
+            aria-label="Open navigation menu"
+            className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-fg-muted transition hover:bg-fg/10 hover:text-fg"
+          >
+            <LuMenu className="h-4 w-4" />
+          </button>
+          <img src="/logo-192.png" alt="" className="h-5 w-5 shrink-0 object-contain" />
+          <span className="truncate text-sm font-medium text-fg">
+            {view === "chat" && active ? active.title : "Pythagoras"}
+          </span>
+          <div className="ml-auto">
+            <ThemeSwitcher />
+          </div>
+        </div>
         {error && <div className="bg-danger/10 px-4 py-2 text-sm text-danger">{error}</div>}
         {view === "sessions" ? (
           <SessionsPage

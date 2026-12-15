@@ -49,6 +49,7 @@ import { FilesPanel } from "./FilesPanel";
 import { GitPanel } from "./GitPanel";
 import { KanbanPanel } from "./KanbanPanel";
 import { ConfirmDialog } from "./Modal";
+import { PanelDockShell, type DockablePanel } from "./PanelDockShell";
 import { QuestionCard } from "./QuestionCard";
 import { ReplyStatsLine } from "./ReplyStats";
 import { SubagentsPanel } from "./SubagentsPanel";
@@ -339,53 +340,6 @@ export function Chat({
   );
   useWorkPanels(!voiceMode && watching, !voiceMode && terminal, canvasOpen, panel => { if(panel === "browser") setWatching(false); else if(panel === "terminal") setTerminal(false); else setCanvasOpen(false); });
   const browserPane = useRef<HTMLDivElement>(null);
-
-  // Kept across reloads: a width you dragged is a preference, and losing it on
-  // every refresh makes the handle feel decorative.
-  const [asideWidth, setAsideWidth] = useState(() =>
-    Number(localStorage.getItem("panelWidth")) || 560
-  );
-  const [split, setSplit] = useState(() => Number(localStorage.getItem("panelSplit")) || 0.55);
-  useEffect(() => localStorage.setItem("panelWidth", String(asideWidth)), [asideWidth]);
-  useEffect(() => localStorage.setItem("panelSplit", String(split)), [split]);
-
-  /**
-   * Dragging, on pointer events rather than mouse ones.
-   *
-   * Capture keeps the drag alive when the pointer crosses the iframe — without
-   * it the frame swallows the move events and the panel stops following
-   * halfway across.
-   */
-  const dragWidth = (e: React.PointerEvent) => {
-    e.currentTarget.setPointerCapture(e.pointerId);
-    const startX = e.clientX;
-    const startWidth = asideWidth;
-    const move = (ev: PointerEvent) => {
-      const next = startWidth - (ev.clientX - startX);
-      setAsideWidth(Math.min(Math.max(next, 320), window.innerWidth * 0.75));
-    };
-    const up = () => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-    };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
-  };
-
-  const dragSplit = (e: React.PointerEvent) => {
-    e.currentTarget.setPointerCapture(e.pointerId);
-    const box = (e.currentTarget.parentElement as HTMLElement).getBoundingClientRect();
-    const move = (ev: PointerEvent) => {
-      const ratio = (ev.clientY - box.top) / box.height;
-      setSplit(Math.min(Math.max(ratio, 0.15), 0.85));
-    };
-    const up = () => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-    };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
-  };
   const bottomRef = useRef<HTMLDivElement>(null);
   const settled = useRef(false);
   const items = useMemo(() => buildTranscript(events), [events]);
@@ -635,6 +589,119 @@ export function Chat({
     }
   };
 
+  const openPanels: DockablePanel[] = [];
+  if (watching) {
+    openPanels.push({
+      id: "browser",
+      label: "Browser",
+      extraActions: (
+        <button
+          type="button"
+          onClick={() => browserPane.current?.requestFullscreen?.()}
+          className="rounded px-1.5 py-0.5 text-[11px] text-fg-faint transition hover:text-fg"
+        >
+          Fullscreen
+        </button>
+      ),
+      onClose: () => setWatching(false),
+      content: (
+        <div ref={browserPane} className="flex min-h-0 flex-1 flex-col bg-black">
+          <iframe
+            src="/browser-ui/"
+            title="The agent's browser"
+            className="min-h-0 flex-1 border-0"
+            allow="clipboard-read; clipboard-write; fullscreen"
+          />
+        </div>
+      ),
+    });
+  }
+  if (terminal) {
+    openPanels.push({
+      id: "terminal",
+      label: "Terminal",
+      subtitle: session.workspace,
+      onClose: () => setTerminal(false),
+      content: (
+        <div className="min-h-0 flex-1">
+          <TerminalPanel sessionId={session.id} />
+        </div>
+      ),
+    });
+  }
+  if (filesOpen) {
+    openPanels.push({
+      id: "files",
+      label: "Files",
+      onClose: () => setFilesOpen(false),
+      content: (
+        <FilesPanel
+          sessionId={session.id}
+          workspace={session.workspace}
+          events={events}
+          requestedFile={requestedFile}
+          onClose={() => setFilesOpen(false)}
+        />
+      ),
+    });
+  }
+  if (gitOpen) {
+    openPanels.push({
+      id: "git",
+      label: "Git",
+      onClose: () => setGitOpen(false),
+      content: (
+        <GitPanel
+          sessionId={session.id}
+          events={events}
+          running={running}
+          onOpenFile={(relPath) => {
+            setRequestedFile((prev) => ({ path: relPath, seq: (prev?.seq ?? 0) + 1 }));
+            setFilesOpen(true);
+          }}
+          onClose={() => setGitOpen(false)}
+        />
+      ),
+    });
+  }
+  if (subagentsOpen && isTopLevel) {
+    openPanels.push({
+      id: "subagents",
+      label: "Subagents",
+      onClose: () => setSubagentsOpen(false),
+      content: (
+        <SubagentsPanel
+          sessionId={session.id}
+          items={subagentItems}
+          pool={subagentPool}
+          agents={agents}
+          onOpenChat={(id) => onOpenSession?.(id)}
+          onRefresh={loadSubagents}
+          onClose={() => setSubagentsOpen(false)}
+        />
+      ),
+    });
+  }
+  if (kanbanOpen) {
+    openPanels.push({
+      id: "kanban",
+      label: "Kanban",
+      onClose: () => setKanbanOpen(false),
+      content: (
+        <KanbanPanel
+          sessionId={session.id}
+          workspace={session.workspace}
+          agents={agents}
+          requestedBoardId={kanbanRequestedBoardId}
+          refreshSignal={kanbanEventSeq}
+          onOpenSession={(id) => onOpenSession?.(id)}
+          onOpenFullBoard={onOpenBoard}
+          onClose={() => setKanbanOpen(false)}
+        />
+      ),
+    });
+  }
+
   return (
     <div className="session-workspace relative flex h-full min-h-0 flex-col">
       <CanvasPanel showToggle={false} key={session.id} sessionId={session.id} open={canvasOpen} setOpen={setCanvasOpen}/>
@@ -787,8 +854,7 @@ export function Chat({
         )}
       </header>
 
-      <div className={voiceMode ? "hidden" : "flex min-h-0 flex-1"}>
-      <div className="relative flex min-w-0 flex-1 flex-col">
+      <PanelDockShell panels={openPanels} hidden={voiceMode}>
       <div
         ref={scrollRef}
         onScroll={onTranscriptScroll}
@@ -1109,7 +1175,7 @@ export function Chat({
           e.preventDefault();
           send();
         }}
-        className="px-4 pb-4 pt-2 sm:px-6 sm:pb-5"
+        className="px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 sm:px-6 sm:pb-5"
       >
         <div className="prompt-shell relative mx-auto w-full max-w-3xl">
         <div
@@ -1355,168 +1421,7 @@ export function Chat({
           />
         </div>
       </form>
-      </div>
-
-      {/* Beside the conversation rather than above it: the page changing while
-          the agent explains what it is doing is the thing worth seeing, and a
-          strip across the top pushed the transcript out of view to show it. */}
-      {(watching || terminal || subagentsOpen || kanbanOpen || filesOpen || gitOpen) && (
-        <>
-          <div
-            onPointerDown={dragWidth}
-            title="Drag to resize"
-            className="w-1 shrink-0 cursor-col-resize bg-line transition hover:bg-accent/40"
-          />
-          <aside
-            ref={browserPane}
-            style={{ width: asideWidth }}
-            className="flex shrink-0 flex-col overflow-hidden border-l border-line [&:fullscreen]:w-screen"
-          >
-            {watching && (
-              <div
-                className="flex min-h-0 flex-col bg-black"
-                style={{
-                  flex:
-                    terminal || subagentsOpen || kanbanOpen || filesOpen || gitOpen
-                      ? `${split} 1 0%`
-                      : "1 1 0%",
-                }}
-              >
-                <div className="flex items-center gap-2 border-b border-line bg-surface px-3 py-1.5">
-                  <span className="text-[11px] text-fg-subtle">Browser</span>
-                  <button
-                    onClick={() => browserPane.current?.requestFullscreen?.()}
-                    className="ml-auto rounded px-1.5 py-0.5 text-[11px] text-fg-faint transition hover:text-fg"
-                  >
-                    Fullscreen
-                  </button>
-                  <button
-                    onClick={() => setWatching(false)}
-                    title="Collapse"
-                    className="rounded px-1.5 py-0.5 text-[11px] text-fg-faint transition hover:text-fg"
-                  >
-                    ✕
-                  </button>
-                </div>
-                <iframe
-                  src="/browser-ui/"
-                  title="The agent's browser"
-                  className="min-h-0 flex-1 border-0"
-                  allow="clipboard-read; clipboard-write; fullscreen"
-                />
-              </div>
-            )}
-
-            {watching && (terminal || subagentsOpen || kanbanOpen || filesOpen || gitOpen) && (
-              <div
-                onPointerDown={dragSplit}
-                title="Drag to resize"
-                className="h-1 shrink-0 cursor-row-resize bg-line transition hover:bg-accent/40"
-              />
-            )}
-
-            {terminal && (
-              <div
-                className="flex min-h-0 flex-col"
-                style={{
-                  flex:
-                    watching || subagentsOpen || kanbanOpen || filesOpen || gitOpen
-                      ? `${1 - split} 1 0%`
-                      : "1 1 0%",
-                }}
-              >
-                <div className="flex items-center gap-2 border-b border-line bg-surface px-3 py-1.5">
-                  <span className="text-[11px] text-fg-subtle">Terminal</span>
-                  <span className="truncate font-mono text-[10px] text-fg-faint">
-                    {session.workspace}
-                  </span>
-                  <button
-                    onClick={() => setTerminal(false)}
-                    title="Collapse"
-                    className="ml-auto rounded px-1.5 py-0.5 text-[11px] text-fg-faint transition hover:text-fg"
-                  >
-                    ✕
-                  </button>
-                </div>
-                <div className="min-h-0 flex-1">
-                  <TerminalPanel sessionId={session.id} />
-                </div>
-              </div>
-            )}
-
-            {terminal && (subagentsOpen || kanbanOpen || filesOpen || gitOpen) && (
-              <div className="h-px shrink-0 bg-line" />
-            )}
-
-            {filesOpen && (
-              <div className="flex min-h-0 flex-1 flex-col">
-                <FilesPanel
-                  sessionId={session.id}
-                  workspace={session.workspace}
-                  events={events}
-                  requestedFile={requestedFile}
-                  onClose={() => setFilesOpen(false)}
-                />
-              </div>
-            )}
-
-            {filesOpen && (gitOpen || (subagentsOpen && isTopLevel) || kanbanOpen) && (
-              <div className="h-px shrink-0 bg-line" />
-            )}
-
-            {gitOpen && (
-              <div className="flex min-h-0 flex-1 flex-col">
-                <GitPanel
-                  sessionId={session.id}
-                  events={events}
-                  running={running}
-                  onOpenFile={(relPath) => {
-                    setRequestedFile((prev) => ({ path: relPath, seq: (prev?.seq ?? 0) + 1 }));
-                    setFilesOpen(true);
-                  }}
-                  onClose={() => setGitOpen(false)}
-                />
-              </div>
-            )}
-
-            {gitOpen && ((subagentsOpen && isTopLevel) || kanbanOpen) && (
-              <div className="h-px shrink-0 bg-line" />
-            )}
-
-            {subagentsOpen && isTopLevel && (
-              <div className="flex min-h-0 flex-1 flex-col">
-                <SubagentsPanel
-                  sessionId={session.id}
-                  items={subagentItems}
-                  pool={subagentPool}
-                  agents={agents}
-                  onOpenChat={(id) => onOpenSession?.(id)}
-                  onRefresh={loadSubagents}
-                  onClose={() => setSubagentsOpen(false)}
-                />
-              </div>
-            )}
-
-            {subagentsOpen && isTopLevel && kanbanOpen && <div className="h-px shrink-0 bg-line" />}
-
-            {kanbanOpen && (
-              <div className="flex min-h-0 flex-1 flex-col">
-                <KanbanPanel
-                  sessionId={session.id}
-                  workspace={session.workspace}
-                  agents={agents}
-                  requestedBoardId={kanbanRequestedBoardId}
-                  refreshSignal={kanbanEventSeq}
-                  onOpenSession={(id) => onOpenSession?.(id)}
-                  onOpenFullBoard={onOpenBoard}
-                  onClose={() => setKanbanOpen(false)}
-                />
-              </div>
-            )}
-          </aside>
-        </>
-      )}
-      </div>
+      </PanelDockShell>
 
       {pendingDeleteSeq !== null && (
         <ConfirmDialog

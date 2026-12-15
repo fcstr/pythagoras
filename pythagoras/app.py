@@ -1037,6 +1037,7 @@ def build_app(web_dist: Optional[str] = None) -> App:
     if web_dist and os.path.isdir(web_dist):
         import mimetypes
         mimetypes.add_type("text/javascript", ".mjs")
+        mimetypes.add_type("application/manifest+json", ".webmanifest")
         mimetypes.add_type("application/wasm", ".wasm")
         mimetypes.add_type("application/octet-stream", ".onnx")
         index_html = os.path.join(web_dist, "index.html")
