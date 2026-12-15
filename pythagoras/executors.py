@@ -14,6 +14,7 @@ Two kinds:
 from __future__ import annotations
 
 import glob
+import json
 import os
 import shutil
 import subprocess
@@ -164,6 +165,21 @@ def _pi_args(
         mode_instr = (opts.get("modeInstructions") or "").strip()
         if mode_instr:
             args.extend(["--append-system-prompt", mode_instr])
+        guard_enabled = bool(opts.get("guardEnabled"))
+        if guard_enabled:
+            from .guard import OUTSIDE_CONTENT_GUIDELINE
+
+            args.extend(["--append-system-prompt", OUTSIDE_CONTENT_GUIDELINE])
+        sandbox_enabled = bool(
+            opts.get("sandboxEnabled") and opts.get("sandboxWho") and opts.get("sandboxPiModule")
+        )
+        if sandbox_enabled:
+            # Untrusted project files (.pi/extensions, .pi/settings.json, .pi/mcp.json)
+            # would otherwise execute as the portal's root user.
+            args.append("--no-approve")
+            for skill_dir in opts.get("sandboxSkillPaths") or []:
+                if isinstance(skill_dir, str) and skill_dir:
+                    args.extend(["--skill", skill_dir])
         excluded = [str(t).strip() for t in (opts.get("excludeTools") or []) if str(t).strip()]
         excluded_set = set(excluded)
         if opts.get("sessionKind") == "heartbeat":
@@ -172,6 +188,14 @@ def _pi_args(
                 args.extend(["--tools", "read,grep,find,ls,note_activity", "-e", ext])
             else:
                 args.extend(["--tools", "read,grep,find,ls"])
+            if guard_enabled:
+                gext = os.path.join(_PI_EXTENSIONS_DIR, "guard.mjs")
+                if os.path.isfile(gext):
+                    args.extend(["-e", gext])
+            if sandbox_enabled:
+                sext = os.path.join(_PI_EXTENSIONS_DIR, "sandbox-tools.mjs")
+                if os.path.isfile(sext):
+                    args.extend(["-e", sext])
         else:
             # Build explicit `+tool` modifiers for all non-excluded built-ins
             # and enabled portal extensions so:
@@ -186,6 +210,14 @@ def _pi_args(
                 if t not in excluded_set
             ]
             ext_args: list[str] = []
+            if guard_enabled:
+                gext = os.path.join(_PI_EXTENSIONS_DIR, "guard.mjs")
+                if os.path.isfile(gext):
+                    ext_args.extend(["-e", gext])
+            if sandbox_enabled:
+                sext = os.path.join(_PI_EXTENSIONS_DIR, "sandbox-tools.mjs")
+                if os.path.isfile(sext):
+                    ext_args.extend(["-e", sext])
             if opts.get("subagentEnabled") and not ({"subagent", "subagents"} <= excluded_set):
                 ext = os.path.join(_PI_EXTENSIONS_DIR, "subagent.mjs")
                 if os.path.isfile(ext):
@@ -290,6 +322,12 @@ def _pi_env(opts: Optional[dict] = None) -> dict:
         excluded = [str(t).strip() for t in (opts.get("excludeTools") or []) if str(t).strip()]
         if excluded:
             env["PYTHAGORAS_EXCLUDE_TOOLS"] = ",".join(excluded)
+        if opts.get("sandboxEnabled") and opts.get("sandboxWho") and opts.get("sandboxPiModule"):
+            env["PYTHAGORAS_SANDBOX_WHO"] = json.dumps(opts["sandboxWho"])
+            env["PYTHAGORAS_SANDBOX_PI_MODULE"] = str(opts["sandboxPiModule"])
+        else:
+            env.pop("PYTHAGORAS_SANDBOX_WHO", None)
+            env.pop("PYTHAGORAS_SANDBOX_PI_MODULE", None)
     return env
 
 

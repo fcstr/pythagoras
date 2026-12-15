@@ -16,6 +16,8 @@ import {
   LuGitFork,
   LuGlobe,
   LuKanban,
+  LuShieldAlert,
+  LuShieldCheck,
   LuSquare,
   LuSquareTerminal,
 } from "react-icons/lu";
@@ -159,6 +161,38 @@ export function Chat({
   });
   const [deliverMode, setDeliverMode] = useState<"steer" | "followUp">("steer");
   const [pendingQuestions, setPendingQuestions] = useState<UserQuestion[]>([]);
+  const [guardTainted, setGuardTainted] = useState(false);
+  const [trustedFlagIds, setTrustedFlagIds] = useState<Set<string>>(new Set());
+  const [trustingId, setTrustingId] = useState<string | null>(null);
+
+  const loadGuardState = useCallback(() => {
+    api
+      .sessionGuard(session.id)
+      .then((g) => {
+        setGuardTainted(g.tainted);
+        setTrustedFlagIds(new Set(g.trustedIds));
+      })
+      .catch(() => {});
+  }, [session.id]);
+
+  useEffect(() => {
+    setGuardTainted(false);
+    setTrustedFlagIds(new Set());
+    loadGuardState();
+  }, [loadGuardState]);
+
+  const trustFlaggedResult = async (resultId: string) => {
+    setTrustingId(resultId);
+    try {
+      const res = await api.trustFlagged(session.id, resultId);
+      setGuardTainted(res.tainted);
+      setTrustedFlagIds(new Set(res.trustedIds));
+    } catch {
+      // ignore transient error
+    } finally {
+      setTrustingId(null);
+    }
+  };
 
   const loadQuestions = useCallback(() => {
     api
@@ -286,6 +320,18 @@ export function Chat({
   const bottomRef = useRef<HTMLDivElement>(null);
   const settled = useRef(false);
   const items = useMemo(() => buildTranscript(events), [events]);
+
+  // Refresh guard state whenever a new flagged tool result lands in this chat.
+  const latestFlagId = useMemo(() => {
+    for (let i = items.length - 1; i >= 0; i--) {
+      const it = items[i];
+      if (it.kind === "tool" && it.flagged) return it.flagged.id;
+    }
+    return "";
+  }, [items]);
+  useEffect(() => {
+    if (latestFlagId) loadGuardState();
+  }, [latestFlagId, loadGuardState]);
 
 
   // Diagrams: the plugin is only fetched once a reply actually contains a
@@ -418,6 +464,15 @@ export function Chat({
           <p className="truncate font-mono text-[11px] text-fg-faint">{session.workspace}</p>
         </div>
         <div className="ml-auto flex items-center gap-2">
+          {guardTainted && (
+            <span
+              title="Flagged untrusted content was read in this chat — sensitive actions require confirmation until trusted"
+              className="inline-flex items-center gap-1 rounded-md border border-warn/30 bg-warn/10 px-2 py-0.5 text-[11px] text-warn"
+            >
+              <LuShieldAlert className="h-3 w-3 shrink-0" />
+              Guard active
+            </span>
+          )}
           {session.status === "interrupted" && (
             <span className="rounded-md bg-warn/10 px-2 py-0.5 text-[11px] text-warn">
               interrupted — send a message to resume
@@ -665,16 +720,47 @@ export function Chat({
                 </div>
               );
             }
+            const flag = item.flagged;
+            const flagTrusted = flag ? trustedFlagIds.has(flag.id) : false;
             return (
-              <div
-                key={item.id}
-                className="flex items-center gap-2 py-0.5 font-mono text-[11px] text-fg-faint"
-              >
-                <span className={`shrink-0 ${tone}`}>
-                  {item.status === "running" ? "◇" : item.status === "error" ? "✕" : "◆"}
-                </span>
-                <span className="shrink-0 text-fg-subtle">{item.name}</span>
-                {item.detail && <span className="truncate opacity-60">{item.detail}</span>}
+              <div key={item.id}>
+                <div className="flex items-center gap-2 py-0.5 font-mono text-[11px] text-fg-faint">
+                  <span className={`shrink-0 ${tone}`}>
+                    {item.status === "running" ? "◇" : item.status === "error" ? "✕" : "◆"}
+                  </span>
+                  <span className="shrink-0 text-fg-subtle">{item.name}</span>
+                  {item.detail && <span className="truncate opacity-60">{item.detail}</span>}
+                </div>
+                {flag && (
+                  <div
+                    className={`mt-1 flex flex-wrap items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs ${
+                      flagTrusted
+                        ? "border-ok/25 bg-ok/5 text-fg-muted"
+                        : "border-warn/35 bg-warn/10 text-warn"
+                    }`}
+                  >
+                    {flagTrusted ? (
+                      <LuShieldCheck className="h-3.5 w-3.5 shrink-0 text-ok" />
+                    ) : (
+                      <LuShieldAlert className="h-3.5 w-3.5 shrink-0" />
+                    )}
+                    <span className="min-w-0 flex-1">
+                      {flagTrusted
+                        ? `Trusted flagged result (${flag.signals.join(", ")})`
+                        : `Suspected prompt injection (${flag.signals.join(", ")}) — risky actions require confirmation`}
+                    </span>
+                    {!flagTrusted && (
+                      <button
+                        type="button"
+                        disabled={trustingId === flag.id}
+                        onClick={() => void trustFlaggedResult(flag.id)}
+                        className="rounded-md border border-warn/40 bg-surface/80 px-2 py-0.5 text-[11px] text-fg transition hover:bg-surface disabled:opacity-40"
+                      >
+                        {trustingId === flag.id ? "Trusting…" : "Trust this result"}
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             );
           }

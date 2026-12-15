@@ -173,6 +173,8 @@ export interface Routine {
   freshSession: boolean;
   /** False lets this routine act on what it read — see the guard. */
   guard: boolean;
+  /** Per-rule taint exemptions configured under Settings → Guard. */
+  guardExempt?: string[];
   /** True lets this routine's runs drive the agent's browser. */
   browser: boolean;
   /** Which agent runs this routine. */
@@ -386,10 +388,58 @@ export const api = {
         ...(options?.deliver ? { deliver: options.deliver } : {}),
       }),
     }),
-  respondUi: (sessionId: string, id: string, payload: { value?: unknown; cancelled?: boolean }) =>
+  respondUi: (
+    sessionId: string,
+    id: string,
+    payload: { value?: unknown; confirmed?: boolean; cancelled?: boolean }
+  ) =>
     json<{ ok: boolean }>(`/api/sessions/${sessionId}/ui-response`, {
       method: "POST",
       body: JSON.stringify({ id, ...payload }),
+    }),
+
+  guard: () => json<GuardState>("/api/guard"),
+  setGuardServer: (name: string, trusted: boolean) =>
+    json<{ name: string; trusted: boolean }>(`/api/guard/servers/${encodeURIComponent(name)}`, {
+      method: "PUT",
+      body: JSON.stringify({ trusted }),
+    }),
+  setGuardRoutine: (id: string, exempt: string[]) =>
+    json<{ id: string; exempt: string[] }>(`/api/guard/routines/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify({ exempt }),
+    }),
+  setGuardAllowlist: (domains: string) =>
+    json<{ allowlist: string }>("/api/guard/allowlist", {
+      method: "PUT",
+      body: JSON.stringify({ domains }),
+    }),
+  revokeApproval: (id: string) =>
+    json<{ ok: true }>(`/api/guard/approvals/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  untrustResult: (sessionId: string, resultId: string) =>
+    json<{ ok: true }>(
+      `/api/guard/trusted/${encodeURIComponent(sessionId)}/${encodeURIComponent(resultId)}`,
+      { method: "DELETE" }
+    ),
+  sessionGuard: (sessionId: string) =>
+    json<SessionGuardState>(`/api/sessions/${encodeURIComponent(sessionId)}/guard`),
+  trustFlagged: (sessionId: string, resultId: string) =>
+    json<{ ok: true; tainted: boolean; trustedIds: string[] }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/trust-flagged`,
+      { method: "POST", body: JSON.stringify({ resultId }) }
+    ),
+
+  sandbox: () => json<SandboxState>("/api/sandbox"),
+  setSandbox: (policy: SandboxPolicy) =>
+    json<{
+      policy: SandboxPolicy;
+      report: SandboxReport;
+      chats: { reloaded: number; waiting: number };
+    }>("/api/sandbox", {
+      method: "PUT",
+      body: JSON.stringify(policy),
     }),
 
   mcp: () => json<McpConfigView>("/api/mcp"),
@@ -1714,6 +1764,81 @@ export interface GitPrDetail extends GitPrSummary {
   reviews?: { author?: { login?: string }; state: string; body?: string; submittedAt?: string }[];
   statusCheckRollup?: { name?: string; context?: string; status?: string; conclusion?: string; state?: string }[];
   files?: { path: string; additions: number; deletions: number }[];
+}
+
+export interface GuardRuleInfo {
+  name: string;
+  why: string;
+}
+
+export interface GuardState {
+  running: boolean;
+  sandbox: "on" | "off" | "unavailable";
+  primary: boolean;
+  approvalsTo: boolean;
+  rules: GuardRuleInfo[];
+  servers: { name: string; trusted: boolean; browser: boolean }[];
+  routines: { id: string; name: string; exempt: string[] }[];
+  allowlist: string;
+  approvals: {
+    id: string;
+    sessionId: string;
+    chat: string | null;
+    tool: string;
+    subject: string;
+    expiresAt: string;
+  }[];
+  trusted: {
+    sessionId: string;
+    chat: string | null;
+    results: {
+      id: string;
+      tool?: string;
+      signals?: string[];
+      excerpt?: string;
+    }[];
+  }[];
+}
+
+export interface SessionGuardState {
+  tainted: boolean;
+  trustedIds: string[];
+}
+
+export type SandboxAccess = "none" | "read" | "write";
+
+export interface SandboxRule {
+  path: string;
+  access: SandboxAccess;
+  note?: string;
+}
+
+export interface TrustedCommand {
+  name: string;
+  script: string;
+}
+
+export interface SandboxPolicy {
+  enabled: boolean;
+  rules: SandboxRule[];
+  trusted: TrustedCommand[];
+}
+
+export interface SandboxReport {
+  ok: boolean;
+  done: string[];
+  warnings: string[];
+}
+
+export interface SandboxState {
+  policy: SandboxPolicy;
+  defaults: SandboxPolicy;
+  available: boolean;
+  reason: string | null;
+  trustedDir: string;
+  secretsDir: string;
+  binDir: string;
+  lastReport: SandboxReport | null;
 }
 
 

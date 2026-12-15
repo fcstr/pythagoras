@@ -1,10 +1,26 @@
 import { useEffect, useState } from "react";
-import { LuBan, LuCircleCheck, LuKeyRound, LuRefreshCw, LuShield, LuUserX } from "react-icons/lu";
+import {
+  LuBan,
+  LuCircleCheck,
+  LuGlobe,
+  LuKeyRound,
+  LuRefreshCw,
+  LuShield,
+  LuShieldAlert,
+  LuShieldCheck,
+  LuUserX,
+} from "react-icons/lu";
 import { api, type AuditEntry } from "../api";
 
 /** What each kind means at a glance, without reading the reason. */
 const KIND: Record<string, { label: string; icon: JSX.Element; tone: string }> = {
   refused: { label: "Refused", icon: <LuBan className="h-3.5 w-3.5" />, tone: "text-danger" },
+  flagged: {
+    label: "Flagged injection",
+    icon: <LuShieldAlert className="h-3.5 w-3.5" />,
+    tone: "text-warn",
+  },
+  browsed: { label: "Browsed", icon: <LuGlobe className="h-3.5 w-3.5" />, tone: "text-fg-muted" },
   "allowed-by-rule": {
     label: "Allowed by rule",
     icon: <LuCircleCheck className="h-3.5 w-3.5" />,
@@ -15,6 +31,26 @@ const KIND: Record<string, { label: string; icon: JSX.Element; tone: string }> =
     icon: <LuKeyRound className="h-3.5 w-3.5" />,
     tone: "text-ok",
   },
+  "allowed-by-exemption": {
+    label: "Routine exemption",
+    icon: <LuShieldCheck className="h-3.5 w-3.5" />,
+    tone: "text-accent",
+  },
+  trusted: {
+    label: "You trusted",
+    icon: <LuShieldCheck className="h-3.5 w-3.5" />,
+    tone: "text-ok",
+  },
+  untrusted: {
+    label: "Trust revoked",
+    icon: <LuShieldAlert className="h-3.5 w-3.5" />,
+    tone: "text-fg-muted",
+  },
+  revoked: {
+    label: "Approval revoked",
+    icon: <LuBan className="h-3.5 w-3.5" />,
+    tone: "text-fg-muted",
+  },
   stranger: { label: "Turned away", icon: <LuUserX className="h-3.5 w-3.5" />, tone: "text-warn" },
   answered: { label: "You answered", icon: <LuShield className="h-3.5 w-3.5" />, tone: "text-accent" },
 };
@@ -22,7 +58,9 @@ const KIND: Record<string, { label: string; icon: JSX.Element; tone: string }> =
 const FILTERS = [
   { id: "all", label: "Everything" },
   { id: "refused", label: "Refused" },
+  { id: "flagged", label: "Flagged" },
   { id: "allowed", label: "Allowed" },
+  { id: "browsed", label: "Browsed" },
   { id: "stranger", label: "Strangers" },
 ];
 
@@ -105,6 +143,7 @@ function AuditPanel({ onError }: { onError: (e: string) => void }) {
 
   const counts = {
     refused: entries.filter((e) => e.kind === "refused").length,
+    flagged: entries.filter((e) => e.kind === "flagged").length,
     allowed: entries.filter((e) => e.kind.startsWith("allowed")).length,
     strangers: entries.filter((e) => e.kind === "stranger").length,
   };
@@ -119,13 +158,14 @@ function AuditPanel({ onError }: { onError: (e: string) => void }) {
           <div className="min-w-0">
             <h2 className="text-base font-semibold text-fg">Audit</h2>
             <p className="mt-0.5 max-w-xl text-sm text-fg-muted">
-              What the agent was stopped from doing, what it was let through on, and who was
-              turned away. The last {entries.length} decisions.
+              What the agent was stopped from doing, flagged prompt injections, what it was let
+              through on, and who was turned away. The last {entries.length} decisions.
             </p>
           </div>
         </div>
         <div className="mt-4 flex flex-wrap items-center gap-2">
           <Stat value={counts.refused} label="refused" tone="text-danger" />
+          <Stat value={counts.flagged} label="flagged" tone="text-warn" />
           <Stat value={counts.allowed} label="allowed" tone="text-ok" />
           <Stat value={counts.strangers} label="turned away" tone="text-warn" />
         </div>

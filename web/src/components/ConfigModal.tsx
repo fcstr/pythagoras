@@ -8,12 +8,14 @@ import {
   LuExternalLink,
   LuFileJson,
   LuGitFork,
+  LuLock,
   LuPlug,
   LuPuzzle,
   LuRadio,
   LuWrench,
   LuRefreshCw,
   LuServer,
+  LuShield,
   LuSlidersHorizontal,
   LuSparkles,
   LuTrash2,
@@ -22,12 +24,14 @@ import {
 } from "react-icons/lu";
 import { api, type ExtensionInfo, type GlobalSettings, type ReportTarget, type ReportTo } from "../api";
 import { ChannelsPanel } from "./ChannelsPanel";
+import { GuardSettings } from "./GuardSettings";
 import { SkillsPanel } from "./SkillsPanel";
 import { McpPanel } from "./McpPanel";
 import { ModesPanel } from "./ModesPanel";
 import { KeepRecent, formatTokens, useKeepRecentSave } from "./KeepRecent";
 import { PeoplePanel } from "./PeoplePanel";
 import { PortalExtensions } from "./PortalExtensions";
+import { SandboxSettings } from "./SandboxSettings";
 import { SubagentSettingsPanel } from "./SubagentSettingsPanel";
 import { UpdatesPanel } from "./UpdatesPanel";
 import { Modal } from "./Modal";
@@ -36,6 +40,8 @@ export type Tab =
   | "general"
   | "modes"
   | "subagents"
+  | "guard"
+  | "sandbox"
   | "channels"
   | "people"
   | "add-ons"
@@ -66,6 +72,18 @@ const TABS: { id: Tab; label: string; icon: ReactNode; hint: string }[] = [
     label: "Swarm",
     icon: <LuGitFork />,
     hint: "Parallel subagents, concurrency limits, and child-chat behavior",
+  },
+  {
+    id: "guard",
+    label: "Guard",
+    icon: <LuShield />,
+    hint: "Prompt-injection rules, allowlists, routine exemptions, and approvals",
+  },
+  {
+    id: "sandbox",
+    label: "Sandbox",
+    icon: <LuLock />,
+    hint: "OS-level per-agent users, path permissions, and trusted commands",
   },
   {
     id: "channels",
@@ -191,6 +209,10 @@ export function ConfigModal({
       {nav.kind === "tab" && nav.id === "general" && <GeneralPanel onError={setError} />}
       {nav.kind === "tab" && nav.id === "modes" && <ModesPanel onError={setError} />}
       {nav.kind === "tab" && nav.id === "subagents" && <SubagentSettingsPanel onError={setError} />}
+      {nav.kind === "tab" && nav.id === "guard" && (
+        <GuardSettings onError={setError} onOpen={(tab) => setNav({ kind: "tab", id: tab })} />
+      )}
+      {nav.kind === "tab" && nav.id === "sandbox" && <SandboxSettings onError={setError} />}
       {nav.kind === "tab" && nav.id === "channels" && <ChannelsPanel onError={setError} />}
       {nav.kind === "tab" && nav.id === "people" && <PeoplePanel onError={setError} />}
       {nav.kind === "tab" && nav.id === "add-ons" && <PortalExtensions onError={setError} />}

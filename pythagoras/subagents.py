@@ -198,7 +198,9 @@ class SubagentManager:
             self._running_ids.discard(child_id)
             self._cond.notify_all()
 
-    def _format_parent_callback(self, run: SubagentRun) -> str:
+    def _format_parent_callback(self, run: SubagentRun, *, tainted: bool = False) -> str:
+        from .guard import wrap_untrusted
+
         agent = get_agent(run.agent_id)
         agent_name = agent["name"] if agent else run.agent_id
         body = (run.answer or "").strip()
@@ -210,6 +212,8 @@ class SubagentManager:
             body = "(No text response returned.)"
         if len(body) > MAX_RESULT_CHARS:
             body = body[:MAX_RESULT_CHARS] + "\n…(truncated)"
+        if tainted:
+            _, body = wrap_untrusted(body, short=True)
         return "\n".join([
             f'<subagent-result id="{run.child_id}" title="{run.title}" agent="{agent_name}" status="{run.status}">',
             body,
@@ -217,6 +221,8 @@ class SubagentManager:
         ])
 
     def _execute(self, run: SubagentRun) -> None:
+        from .guard import guard
+
         acquired = False
         try:
             acquired = self._acquire_slot(run)
@@ -243,6 +249,12 @@ class SubagentManager:
         finally:
             if acquired:
                 self._release_slot(run.child_id)
+            child_tainted = guard.session_tainted(run.child_id)
+            if child_tainted:
+                guard.taint_session(
+                    run.parent_id,
+                    reason=f'subagent "{run.title}" ({run.child_id}) read flagged content',
+                )
             run.done_event.set()
             self._emit_parent(run.parent_id, self._run_summary(run))
             if run.background and not run.suppress_parent_callback:
@@ -251,7 +263,7 @@ class SubagentManager:
                     try:
                         sessions.prompt(
                             run.parent_id,
-                            self._format_parent_callback(run),
+                            self._format_parent_callback(run, tainted=child_tainted),
                             {"streamingBehavior": "followUp"},
                         )
                     except Exception:

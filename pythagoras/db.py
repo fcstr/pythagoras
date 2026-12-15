@@ -108,6 +108,7 @@ CREATE TABLE IF NOT EXISTS routines (
   instructions TEXT NOT NULL DEFAULT '',
   fresh_session INTEGER NOT NULL DEFAULT 0,
   guard INTEGER NOT NULL DEFAULT 1,
+  guard_exempt TEXT NOT NULL DEFAULT '',
   report_channel TEXT,
   report_target TEXT,
   last_report_at TEXT,
@@ -195,6 +196,14 @@ CREATE TABLE IF NOT EXISTS audit (
   reason TEXT NOT NULL DEFAULT '',
   person_key TEXT,
   session_id TEXT
+);
+
+-- Flagged tool results that the primary user explicitly reviewed and trusted.
+CREATE TABLE IF NOT EXISTS trusted_results (
+  session_id TEXT NOT NULL,
+  result_id TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (session_id, result_id)
 );
 
 CREATE TABLE IF NOT EXISTS settings (
@@ -408,6 +417,8 @@ def _migrate(d: sqlite3.Connection) -> None:
             d.execute(f"ALTER TABLE routines ADD COLUMN {col} TEXT")
     if routine_cols and "guard" not in routine_cols:
         d.execute("ALTER TABLE routines ADD COLUMN guard INTEGER NOT NULL DEFAULT 1")
+    if routine_cols and "guard_exempt" not in routine_cols:
+        d.execute("ALTER TABLE routines ADD COLUMN guard_exempt TEXT NOT NULL DEFAULT ''")
     if routine_cols and "browser" not in routine_cols:
         d.execute("ALTER TABLE routines ADD COLUMN browser INTEGER NOT NULL DEFAULT 0")
     if routine_cols and "agent_id" not in routine_cols:
@@ -593,6 +604,8 @@ def delete_sessions(session_ids: list[str]) -> list[str]:
             for sid in all_ids:
                 d.execute("DELETE FROM canvases WHERE session_id = ?", (sid,))
                 d.execute("DELETE FROM events WHERE session_id = ?", (sid,))
+                d.execute("DELETE FROM trusted_results WHERE session_id = ?", (sid,))
+                d.execute("DELETE FROM grants WHERE session_id = ?", (sid,))
                 d.execute("DELETE FROM kanban_session_boards WHERE session_id = ?", (sid,))
                 d.execute("UPDATE kanban_cards SET session_id = NULL WHERE session_id = ?", (sid,))
                 d.execute("DELETE FROM sessions WHERE id = ?", (sid,))
@@ -922,6 +935,151 @@ def routine_guards(slug: Optional[str]) -> bool:
     with _db_lock:
         row = get_db().execute("SELECT guard FROM routines WHERE slug = ?", (slug,)).fetchone()
     return row[0] == 1 if row else True
+
+
+GUARD_RULE_NAMES: tuple[str, ...] = (
+    "pipe-to-shell",
+    "write-to-path",
+    "upload",
+    "read-credentials",
+    "publish",
+    "persist",
+    "delegate",
+)
+
+
+def get_setting(key: str) -> Optional[str]:
+    with _db_lock:
+        row = get_db().execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    return str(row[0]) if row else None
+
+
+def put_setting(key: str, value: str) -> None:
+    with _db_lock:
+        get_db().execute(
+            "INSERT INTO settings (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )
+
+
+def open_grants() -> list[dict]:
+    """Unspent, unexpired one-off approvals, soonest-expiring first."""
+    now = utcnow_iso()
+    with _db_lock:
+        return _rows(
+            get_db().execute(
+                "SELECT * FROM grants WHERE used_at IS NULL AND expires_at > ? "
+                "ORDER BY expires_at ASC",
+                (now,),
+            )
+        )
+
+
+def revoke_grant(grant_id: str) -> Optional[dict]:
+    """Revoke an unspent, unexpired approval before it is used."""
+    now = utcnow_iso()
+    with _db_lock:
+        d = get_db()
+        row = _row(
+            d.execute(
+                "SELECT * FROM grants WHERE id = ? AND used_at IS NULL AND expires_at > ?",
+                (grant_id, now),
+            )
+        )
+        if not row:
+            return None
+        d.execute("UPDATE grants SET used_at = ? WHERE id = ?", (now, grant_id))
+    return row
+
+
+def trusted_results(session_id: str) -> set[str]:
+    with _db_lock:
+        rows = get_db().execute(
+            "SELECT result_id FROM trusted_results WHERE session_id = ?",
+            (session_id,),
+        ).fetchall()
+    return {str(r[0]) for r in rows}
+
+
+def trust_result(session_id: str, result_id: str) -> None:
+    with _db_lock:
+        get_db().execute(
+            "INSERT OR IGNORE INTO trusted_results (session_id, result_id) VALUES (?, ?)",
+            (session_id, result_id),
+        )
+
+
+def untrust_result(session_id: str, result_id: str) -> bool:
+    with _db_lock:
+        cur = get_db().execute(
+            "DELETE FROM trusted_results WHERE session_id = ? AND result_id = ?",
+            (session_id, result_id),
+        )
+    return cur.rowcount > 0
+
+
+def all_trusted_results() -> list[dict]:
+    """Trusted flagged results grouped by session_id."""
+    with _db_lock:
+        rows = get_db().execute(
+            "SELECT session_id, result_id FROM trusted_results ORDER BY created_at DESC"
+        ).fetchall()
+    grouped: dict[str, list[str]] = {}
+    for sid, rid in rows:
+        grouped.setdefault(str(sid), []).append(str(rid))
+    return [{"sessionId": sid, "ids": ids} for sid, ids in grouped.items()]
+
+
+def trusted_mcp_servers() -> set[str]:
+    raw = get_setting("trusted_mcp_servers")
+    if not raw:
+        return set()
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, list):
+            return {str(x).strip() for x in parsed if isinstance(x, str) and x.strip()}
+    except ValueError:
+        pass
+    return set()
+
+
+def set_trusted_mcp_servers(names: list[str]) -> None:
+    clean = sorted({str(x).strip() for x in names if isinstance(x, str) and x.strip()})
+    put_setting("trusted_mcp_servers", json.dumps(clean))
+
+
+def _parse_exempt(raw: Optional[str], guard_flag: int) -> set[str]:
+    valid = set(GUARD_RULE_NAMES)
+    text = (raw or "").strip()
+    if text:
+        return {part.strip() for part in text.split(",") if part.strip() in valid}
+    # Backwards compatibility: routines saved with legacy guard=0 exempt all rules.
+    return set(GUARD_RULE_NAMES) if guard_flag == 0 else set()
+
+
+def routine_exemptions(slug: Optional[str]) -> set[str]:
+    """Guard rule names a routine is exempt from (empty = all rules hold)."""
+    if not slug:
+        return set()
+    with _db_lock:
+        row = get_db().execute(
+            "SELECT guard, guard_exempt FROM routines WHERE slug = ?", (slug,)
+        ).fetchone()
+    if not row:
+        return set()
+    return _parse_exempt(row[1], int(row[0]))
+
+
+def set_routine_exemptions(routine_id: str, exempt: list[str]) -> list[str]:
+    valid = [name for name in GUARD_RULE_NAMES if name in set(exempt)]
+    guard_flag = 0 if len(valid) == len(GUARD_RULE_NAMES) else 1
+    with _db_lock:
+        get_db().execute(
+            "UPDATE routines SET guard_exempt = ?, guard = ?, updated_at = datetime('now') WHERE id = ?",
+            (",".join(valid), guard_flag, routine_id),
+        )
+    return valid
 
 
 def browser_allowed(session: dict) -> bool:
