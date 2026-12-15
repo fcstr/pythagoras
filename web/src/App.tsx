@@ -451,6 +451,7 @@ function Shell({
       )}
 
       <UpdateToast
+        suppressAvailable={Boolean(settings && tab === "updates")}
         onOpenUpdates={() =>
           navigate(active ? `/s/${active.id}/settings/updates` : "/settings/updates")
         }

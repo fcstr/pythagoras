@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   LuCheck,
+  LuDownload,
   LuRefreshCw,
   LuSparkles,
   LuTriangleAlert,
@@ -21,13 +22,22 @@ const SEEN_VERSION_KEY = "pythagoras_seen_version";
  * 4. If the persistent runner daemon is still running an older version,
  *    surfaces a one-click "Restart runner" action so new agent tools activate.
  */
-export function UpdateToast({ onOpenUpdates }: { onOpenUpdates: () => void }) {
+export function UpdateToast({
+  onOpenUpdates,
+  suppressAvailable = false,
+}: {
+  onOpenUpdates: () => void;
+  suppressAvailable?: boolean;
+}) {
   const bootVersionRef = useRef<string | null>(null);
   const [status, setStatus] = useState<UpdaterStatus | null>(null);
   const [justUpdatedTo, setJustUpdatedTo] = useState<string | null>(null);
   const [dismissedVersion, setDismissedVersion] = useState<string | null>(null);
+  const [dismissedAvailable, setDismissedAvailable] = useState<string | null>(null);
   const [dismissedRunner, setDismissedRunner] = useState(false);
   const [restartingRunner, setRestartingRunner] = useState(false);
+  const [startingUpdate, setStartingUpdate] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [runnerError, setRunnerError] = useState<string | null>(null);
 
   const poll = useCallback(async () => {
@@ -106,6 +116,19 @@ export function UpdateToast({ onOpenUpdates }: { onOpenUpdates: () => void }) {
       setRunnerError(e instanceof Error ? e.message : String(e));
     } finally {
       setRestartingRunner(false);
+    }
+  };
+
+  const triggerUpdate = async (tag: string) => {
+    setStartingUpdate(true);
+    setActionError(null);
+    try {
+      const next = await api.applyUpdate(tag);
+      setStatus(next);
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setStartingUpdate(false);
     }
   };
 
@@ -235,7 +258,65 @@ export function UpdateToast({ onOpenUpdates }: { onOpenUpdates: () => void }) {
     );
   }
 
-  // 4. Post-refresh confirmation toast
+  // 4. Newer release available (when auto-apply is off and Settings → Updates is not already open)
+  if (
+    !suppressAvailable &&
+    status.updateAvailable &&
+    status.latestVersion &&
+    dismissedAvailable !== status.latestVersion
+  ) {
+    const tag = status.latestVersion;
+    const canApply = status.mode !== "notify";
+    return (
+      <div
+        role="status"
+        className="fixed bottom-4 right-4 z-50 flex max-w-sm items-start gap-2.5 rounded-xl border border-accent/35 bg-surface/95 px-3.5 py-3 text-xs shadow-pop backdrop-blur"
+      >
+        <LuDownload className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
+        <div className="min-w-0 flex-1">
+          <p className="font-medium text-fg">
+            <span className="font-mono">{tag}</span> available
+          </p>
+          <p className="mt-0.5 text-fg-muted">
+            {status.liveUpdateSafe
+              ? "Ready to install with zero downtime — active chats stay running."
+              : "A newer version of Pythagoras is ready."}
+          </p>
+          {actionError && <p className="mt-1 text-[11px] text-danger">{actionError}</p>}
+          <div className="mt-2 flex items-center gap-2">
+            {canApply && (
+              <button
+                type="button"
+                disabled={startingUpdate}
+                onClick={() => void triggerUpdate(tag)}
+                className="inline-flex items-center gap-1 rounded-lg bg-accent px-2.5 py-1 text-xs font-medium text-white hover:opacity-90 disabled:opacity-40"
+              >
+                <LuDownload className="h-3 w-3" />
+                {startingUpdate ? "Starting…" : "Update"}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onOpenUpdates}
+              className="rounded-lg px-2 py-1 text-xs text-fg-muted hover:bg-fg/10 hover:text-fg"
+            >
+              Details
+            </button>
+          </div>
+        </div>
+        <button
+          type="button"
+          aria-label="Dismiss available update notification"
+          onClick={() => setDismissedAvailable(tag)}
+          className="rounded p-0.5 text-fg-subtle hover:bg-fg/10 hover:text-fg"
+        >
+          <LuX className="h-3.5 w-3.5" />
+        </button>
+      </div>
+    );
+  }
+
+  // 5. Post-refresh confirmation toast
   if (justUpdatedTo) {
     return (
       <div
