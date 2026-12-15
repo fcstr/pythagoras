@@ -634,6 +634,122 @@ class SemverAndUpdaterTestCase(unittest.TestCase):
             runner.shutdown()
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_runner_version_ping_launch_spec_and_restart_api(self) -> None:
+        from unittest import mock
+
+        from pythagoras import __version__
+        from pythagoras.api_updater import updater_routes
+        from pythagoras.executors import HostExecutor, build_host_launch_spec
+
+        # build_host_launch_spec + HostExecutor honor prebuilt argv/env from portal
+        spec = build_host_launch_spec(
+            {
+                "sessionId": "spec-1",
+                "workspacePath": "/tmp/ws-spec",
+                "kanbanEnabled": True,
+                "guardEnabled": True,
+            },
+            "/tmp/sess-root",
+        )
+        self.assertTrue(any(a.endswith("kanban.mjs") for a in spec["args"]))
+        self.assertTrue(any(a.endswith("guard.mjs") for a in spec["args"]))
+
+        captured: dict = {}
+
+        def fake_popen(argv, **kwargs):
+            captured["argv"] = argv
+            captured["cwd"] = kwargs.get("cwd")
+            captured["env"] = kwargs.get("env")
+
+            class _DummyProc:
+                stdout = None
+                stderr = None
+                stdin = None
+
+            return _DummyProc()
+
+        with mock.patch("pythagoras.executors.subprocess.Popen", side_effect=fake_popen), \
+             mock.patch("pythagoras.executors.PiRpcClient", return_value="fake-client"), \
+             mock.patch("pythagoras.executors.os.makedirs"):
+            he = HostExecutor("/tmp/sess-root")
+            res = he.launch({"sessionId": "spec-1", "workspacePath": "/tmp/other", "launchSpec": spec})
+            self.assertEqual(res, "fake-client")
+            self.assertEqual(captured["argv"], [spec["bin"], *spec["args"]])
+            self.assertEqual(captured["cwd"], "/tmp/ws-spec")
+
+        # RunnerServer ping includes version and shutdown command stops daemon cleanly.
+        tmp = tempfile.mkdtemp(prefix="pyt-runner-ver-")
+        sock = os.path.join(tmp, "runner-ver.sock")
+        runner = RunnerServer(sock, executor_factory=lambda: _FakeExecutor())
+        runner.start()
+        try:
+            rc = RunnerClient(sock)
+            ping = rc.ping()
+            self.assertEqual(ping.get("version"), __version__)
+            self.assertTrue(rc.shutdown_daemon(wait_timeout=3.0))
+            rc.close()
+        finally:
+            runner.shutdown()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+        # Updater status includes runnerVersion / runnerOutdated / busySessions and
+        # POST /api/updater/restart-runner enforces busy guard unless force=True.
+        class _FakeMgr:
+            runner_connected = True
+            runner_version = "0.1.5"
+            runner_outdated = True
+
+            def __init__(self) -> None:
+                self.restarted: list[bool] = []
+                self._busy = ["s1"]
+
+            def active_session_ids(self):
+                return list(self._busy)
+
+            def busy_session_ids(self):
+                return list(self._busy)
+
+            def restart_runner(self, *, force: bool = False):
+                if self._busy and not force:
+                    raise RuntimeError("1 chat(s) are currently running.")
+                self.restarted.append(force)
+                self.runner_version = __version__
+                self.runner_outdated = False
+                self._busy = []
+                return {"ok": True, "runnerConnected": True, "runnerVersion": __version__, "runnerOutdated": False}
+
+        mgr = _FakeMgr()
+        upd = Updater(repo_root=tmp, session_manager=mgr, tag_fetcher=lambda: ["v0.1.8"])
+        st_data = upd.status()
+        self.assertEqual(st_data["runnerVersion"], "v0.1.5")
+        self.assertTrue(st_data["runnerOutdated"])
+        self.assertEqual(st_data["busySessions"], 1)
+
+        app = App()
+        updater_routes(app, service=upd)
+        srv = make_server(app, 0, "127.0.0.1")
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("POST", "/api/updater/restart-runner", body=b"{}", headers={"Content-Type": "application/json"})
+            r1 = conn.getresponse()
+            r1.read()
+            self.assertEqual(r1.status, 409)
+
+            conn.request("POST", "/api/updater/restart-runner", body=b'{"force":true}', headers={"Content-Type": "application/json"})
+            r2 = conn.getresponse()
+            body2 = json.loads(r2.read().decode())
+            self.assertEqual(r2.status, 200)
+            self.assertTrue(body2["ok"])
+            self.assertFalse(body2["status"]["runnerOutdated"])
+            self.assertEqual(mgr.restarted, [True])
+            conn.close()
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

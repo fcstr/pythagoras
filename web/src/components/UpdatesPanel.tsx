@@ -8,6 +8,7 @@ export function UpdatesPanel({ onError }: { onError: (msg: string | null) => voi
   const [checking, setChecking] = useState(false);
   const [saving, setSaving] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
+  const [restartingRunner, setRestartingRunner] = useState(false);
 
   const load = async () => {
     try {
@@ -64,6 +65,19 @@ export function UpdatesPanel({ onError }: { onError: (msg: string | null) => voi
       setReconnecting(true);
     } catch (e) {
       onError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const restartRunner = async (force = false) => {
+    setRestartingRunner(true);
+    onError(null);
+    try {
+      const res = await api.restartRunner(force);
+      setStatus(res.status);
+    } catch (e) {
+      onError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setRestartingRunner(false);
     }
   };
 
@@ -143,9 +157,13 @@ export function UpdatesPanel({ onError }: { onError: (msg: string | null) => voi
           {status.liveUpdateSafe ? (
             <>
               <LuShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
-              <div className="text-fg-muted">
+              <div className="min-w-0 flex-1 text-fg-muted">
                 <span className="font-medium text-fg">Live updates enabled</span> —{" "}
-                <code>pythagoras-runner</code> is connected ({status.activeSessions} active{" "}
+                <code>pythagoras-runner</code>{" "}
+                {status.runnerVersion && (
+                  <span className="font-mono text-fg">({status.runnerVersion})</span>
+                )}{" "}
+                is connected ({status.activeSessions} active{" "}
                 {status.activeSessions === 1 ? "session" : "sessions"}). Updating the web app keeps
                 all running <code>pi</code> sessions alive.
               </div>
@@ -164,6 +182,42 @@ export function UpdatesPanel({ onError }: { onError: (msg: string | null) => voi
             </>
           )}
         </div>
+
+        {status.runnerOutdated && (
+          <div className="mt-3 flex flex-wrap items-start justify-between gap-2 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn">
+            <div className="min-w-0 flex-1">
+              <span className="font-medium">
+                Runner daemon is outdated ({status.runnerVersion ?? "legacy"} vs{" "}
+                {status.currentVersion})
+              </span>{" "}
+              — restart it so newly launched chats load the latest extensions and fixes.
+              {(status.busySessions ?? 0) > 0 && (
+                <> ({status.busySessions} chat(s) currently running.)</>
+              )}
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                disabled={restartingRunner || busy}
+                onClick={() => void restartRunner(false)}
+                className="inline-flex items-center gap-1 rounded-md border border-warn/40 bg-surface px-2.5 py-1 text-xs font-medium text-fg hover:bg-raised disabled:opacity-40"
+              >
+                <LuRefreshCw className={`h-3 w-3 ${restartingRunner ? "animate-spin" : ""}`} />
+                {restartingRunner ? "Restarting…" : "Restart runner"}
+              </button>
+              {(status.busySessions ?? 0) > 0 && (
+                <button
+                  type="button"
+                  disabled={restartingRunner || busy}
+                  onClick={() => void restartRunner(true)}
+                  className="rounded-md border border-danger/40 px-2 py-1 text-xs text-danger hover:bg-danger/10 disabled:opacity-40"
+                >
+                  Force
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
         {status.mode === "notify" && status.updateAvailable && (
           <p className="mt-3 text-xs text-fg-subtle">

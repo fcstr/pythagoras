@@ -117,6 +117,7 @@ class SessionManager:
         self._pending_reload: set[str] = set()
         # Optional external runner daemon so `pi` sessions survive portal restarts.
         self._runner: Optional[RunnerClient] = None
+        self._runner_version: Optional[str] = None
 
         os.makedirs(SESSION_ROOT, exist_ok=True)
         mode = os.environ.get("RUNNER_MODE", "auto").strip().lower()
@@ -133,6 +134,57 @@ class SessionManager:
     @property
     def runner_connected(self) -> bool:
         return bool(self._runner and self._runner.connected)
+
+    @property
+    def runner_version(self) -> Optional[str]:
+        if not self.runner_connected:
+            return None
+        return self._runner_version
+
+    @property
+    def runner_outdated(self) -> bool:
+        from . import __version__
+
+        if not self.runner_connected:
+            return False
+        # Pre-v0.1.9 runners omit `version` from `ping`, which also means outdated.
+        return self._runner_version != __version__
+
+    def busy_session_ids(self) -> list[str]:
+        return [sid for sid in self.active_session_ids() if self.is_busy(sid)]
+
+    def restart_runner(self, *, force: bool = False) -> dict[str, Any]:
+        """Restart the detached runner daemon onto the current portal code.
+
+        Refuses when any session is actively streaming unless `force=True`.
+        Idle sessions resume seamlessly from their persisted pi session files
+        on their next turn.
+        """
+        if os.environ.get("RUNNER_MODE", "auto").strip().lower() == "inprocess":
+            raise RuntimeError("Runner daemon is disabled (RUNNER_MODE=inprocess)")
+        busy = self.busy_session_ids()
+        if busy and not force:
+            raise RuntimeError(
+                f"{len(busy)} chat(s) are currently running. Wait for them to finish or force restart."
+            )
+        sock = self._runner.socket_path if self._runner else default_socket_path()
+        old = self._runner
+        if old is not None:
+            old.shutdown_daemon()
+            old.close()
+        with self._lock:
+            self._runner = None
+            self._runner_version = None
+            self._live.clear()
+        if not spawn_detached_runner(sock):
+            raise RuntimeError("Failed to start a fresh pythagoras-runner daemon")
+        self.attach_runner(RunnerClient(sock), reconcile=False)
+        return {
+            "ok": True,
+            "runnerConnected": self.runner_connected,
+            "runnerVersion": self.runner_version,
+            "runnerOutdated": self.runner_outdated,
+        }
 
     def ensure_runner(self, socket_path: Optional[str] = None) -> bool:
         """Connect to (or auto-start) the detached runner daemon so sessions survive
@@ -153,6 +205,12 @@ class SessionManager:
     def attach_runner(self, runner: RunnerClient, *, reconcile: bool = True) -> None:
         """Attach to an existing `RunnerClient` and adopt any already-running sessions."""
         self._runner = runner
+        try:
+            ping_info = runner.ping()
+            ver = ping_info.get("version")
+            self._runner_version = str(ver).strip() if isinstance(ver, str) and ver.strip() else None
+        except Exception:
+            self._runner_version = None
         runner.start_subscriber(self._on_runner_event)
         active_ids: set[str] = set()
         try:
@@ -173,6 +231,17 @@ class SessionManager:
                 print(f"[portal] marked {orphaned} session(s) interrupted (server restarted mid-run)")
             if active_ids:
                 print(f"[portal] reattached to {len(active_ids)} running session(s) in runner")
+        # If the runner daemon is stale and holds zero live sessions, recycle it
+        # automatically right away so the next chat launches with the new code.
+        if self.runner_outdated and not active_ids and os.environ.get("RUNNER_AUTOSTART", "1").strip() != "0":
+            try:
+                print(
+                    f"[portal] recycling idle stale runner daemon ({self._runner_version or 'legacy'})",
+                    flush=True,
+                )
+                self.restart_runner(force=False)
+            except Exception as e:
+                print(f"[portal] automatic runner refresh skipped: {e}", flush=True)
 
     def _on_runner_event(self, session_id: str, row: dict) -> None:
         self._emit(f"session:{session_id}", row)
@@ -345,7 +414,7 @@ class SessionManager:
         from .agents import resolve_session_agent
         from .api_agents import INTERNAL_TOKEN
         from .chat_modes import effective_excluded_tools, get_mode
-        from .executors import has_real_gemini_key, has_real_openrouter_key
+        from .executors import build_host_launch_spec, has_real_gemini_key, has_real_openrouter_key
         from .sandbox import identity_of, prepare_folder, project_skill_paths, resolve_pi_module_path, sandbox_on
         from .subagents import subagents
 
@@ -422,6 +491,8 @@ class SessionManager:
             "enforceTaint": routine_guards(session.get("routine_slug")) if session.get("kind") == "routine" else True,
             "role": session.get("role"),
         }
+        if EXECUTOR_KIND == "host":
+            launch_opts["launchSpec"] = build_host_launch_spec(launch_opts, SESSION_ROOT)
 
         if self._runner:
             info = self._runner.launch(session_id, launch_opts)

@@ -23,6 +23,7 @@ import threading
 import time
 from typing import Any, Callable, Optional
 
+from . import __version__
 from .db import (
     DATA_DIR,
     append_event,
@@ -319,8 +320,13 @@ class RunnerServer:
             return {
                 "ok": True,
                 "pid": os.getpid(),
+                "version": __version__,
                 "sessions": [s["sessionId"] for s in self.active_sessions()],
             }
+        if cmd == "shutdown":
+            # Stop asynchronously after replying so the client receives `{ok: True}`.
+            threading.Thread(target=self.shutdown, daemon=True).start()
+            return {"ok": True}
         if cmd == "list":
             return {"ok": True, "sessions": self.active_sessions()}
         if cmd == "launch":

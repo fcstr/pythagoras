@@ -312,7 +312,14 @@ class Updater:
         cur = current_version(self._repo_root)
         mode = detect_mode(self._repo_root)
         runner_connected = bool(getattr(self._sessions, "runner_connected", False)) if self._sessions else False
+        runner_version = getattr(self._sessions, "runner_version", None) if self._sessions else None
+        runner_outdated = bool(getattr(self._sessions, "runner_outdated", False)) if self._sessions else False
         active = self._sessions.active_session_ids() if self._sessions else []
+        busy = (
+            self._sessions.busy_session_ids()
+            if self._sessions and hasattr(self._sessions, "busy_session_ids")
+            else []
+        )
         with self._lock:
             latest = self._latest_version
             update_available = bool(
@@ -326,8 +333,11 @@ class Updater:
                 "updateAvailable": update_available,
                 "availableTags": list(self._available_tags[:20]),
                 "runnerConnected": runner_connected,
+                "runnerVersion": _canonical_tag(runner_version) if runner_version else None,
+                "runnerOutdated": runner_outdated,
                 "liveUpdateSafe": runner_connected,
                 "activeSessions": len(active),
+                "busySessions": len(busy),
                 "lastCheckedAt": self._last_checked_at,
                 "lastError": self._last_error,
                 "progress": list(self._progress),
