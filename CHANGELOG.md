@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.10 (2026-12-15)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Other Changes
+* feat: chat UX polish (edit/delete turns, prompt queue, scroll follow, reply stats, code actions, thinking toggle, bulk delete) by @fcstr in https://github.com/fcstr/pythagoras/pull/43
+
+
+**Full Changelog**: https://github.com/fcstr/pythagoras/compare/v0.1.9...v0.1.10
+
 ## 0.1.9 (2026-12-15)
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
