@@ -14,11 +14,14 @@ import {
   LuCheck,
   LuCopy,
   LuFileText,
+  LuFilm,
   LuFolderOpen,
   LuGitBranch,
   LuGitFork,
   LuGlobe,
+  LuImagePlus,
   LuKanban,
+  LuLoader,
   LuPencil,
   LuPlay,
   LuRotateCw,
@@ -31,6 +34,7 @@ import {
 } from "react-icons/lu";
 import {
   api,
+  type MediaItem,
   type PiCommand,
   type PortalEvent,
   type QueuedPrompt,
@@ -57,6 +61,74 @@ import { TerminalPanel } from "./TerminalPanel";
 
 const STREAMDOWN_COMPONENTS = { pre: CodeBlock };
 const COMPOSER_HEIGHT_KEY = "pythagoras.composerHeight";
+const MAX_ATTACHMENTS = 8;
+const MAX_MEDIA_BYTES = 25 * 1024 * 1024;
+const MEDIA_ACCEPT = "image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm";
+const SUPPORTED_MEDIA_MIMES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+  "video/mp4",
+  "video/webm",
+]);
+const SUPPORTED_MEDIA_EXT_RE = /\.(png|jpe?g|webp|gif|mp4|webm)$/i;
+
+type PendingMedia =
+  | {
+      localId: string;
+      status: "uploading";
+      name: string;
+      kind: "image" | "video";
+      previewUrl: string;
+    }
+  | {
+      localId: string;
+      status: "ready";
+      item: MediaItem;
+      previewUrl: string;
+    };
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(new Error(`Failed to read ${file.name || "file"}`));
+    reader.readAsDataURL(file);
+  });
+}
+
+function isSupportedMediaFile(file: File): boolean {
+  if (file.type && SUPPORTED_MEDIA_MIMES.has(file.type.toLowerCase())) return true;
+  if (file.name && SUPPORTED_MEDIA_EXT_RE.test(file.name)) return true;
+  return false;
+}
+
+function mediaKindForFile(file: File): "image" | "video" {
+  if (file.type.toLowerCase().startsWith("video/") || /\.(mp4|webm)$/i.test(file.name)) {
+    return "video";
+  }
+  return "image";
+}
+
+function defaultMediaFilename(file: File): string {
+  const raw = (file.name || "").trim();
+  if (raw && raw.toLowerCase() !== "image.png") return raw;
+  const ext =
+    file.type === "image/jpeg"
+      ? "jpg"
+      : file.type === "image/webp"
+        ? "webp"
+        : file.type === "image/gif"
+          ? "gif"
+          : file.type === "video/mp4"
+            ? "mp4"
+            : file.type === "video/webm"
+              ? "webm"
+              : "png";
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+  return `pasted-${stamp}.${ext}`;
+}
 
 function readComposerHeight(): number | null {
   try {
@@ -152,7 +224,7 @@ export function Chat({
   onLoadEarlier?: () => void;
   onSend: (
     message: string,
-    options?: { voice?: boolean; deliver?: "steer" | "followUp" },
+    options?: { voice?: boolean; deliver?: "steer" | "followUp"; mediaIds?: string[] },
   ) => Promise<void>;
   onAbort: () => Promise<void>;
   /** Builtins the portal itself services — /settings, /new, /name. */
@@ -161,6 +233,11 @@ export function Chat({
   onOpenBoard?: (boardId?: string) => void;
 }) {
   const [input, setInput] = useState("");
+  const [pendingMedia, setPendingMedia] = useState<PendingMedia[]>([]);
+  const [dragOver, setDragOver] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const pendingMediaRef = useRef<PendingMedia[]>([]);
+  pendingMediaRef.current = pendingMedia;
   const [voiceMode, setVoiceMode] = useState(false);
   const [canvasOpen, setCanvasOpen] = useState(false);
   const [voiceHost, setVoiceHost] = useState<HTMLDivElement | null>(null);
@@ -556,33 +633,186 @@ export function Chat({
     }
   };
 
+  // Clear pending unsent media when switching chats, revoking object URLs.
+  useEffect(() => {
+    return () => {
+      for (const m of pendingMediaRef.current) {
+        URL.revokeObjectURL(m.previewUrl);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    setPendingMedia((prev) => {
+      for (const m of prev) URL.revokeObjectURL(m.previewUrl);
+      return [];
+    });
+  }, [session.id]);
+
+  const attachFiles = useCallback(
+    async (incoming: FileList | File[]) => {
+      const files = Array.from(incoming);
+      if (!files.length) return;
+      setSendError(null);
+
+      const supported: File[] = [];
+      const rejected: string[] = [];
+      for (const f of files) {
+        if (!isSupportedMediaFile(f)) {
+          rejected.push(f.name || f.type || "unsupported file");
+          continue;
+        }
+        if (f.size > MAX_MEDIA_BYTES) {
+          rejected.push(`${f.name || "file"} (exceeds 25 MB)`);
+          continue;
+        }
+        supported.push(f);
+      }
+
+      if (rejected.length > 0 && supported.length === 0) {
+        setSendError(
+          `Unsupported or too-large media: ${rejected.join(", ")}. Supported: PNG, JPEG, WebP, GIF, MP4, WebM (max 25 MB).`
+        );
+        return;
+      }
+
+      const available = MAX_ATTACHMENTS - pendingMediaRef.current.length;
+      if (available <= 0) {
+        setSendError(`At most ${MAX_ATTACHMENTS} media attachments per message.`);
+        return;
+      }
+      const batch = supported.slice(0, available);
+      if (supported.length > available) {
+        setSendError(`Only the first ${available} file(s) were added (max ${MAX_ATTACHMENTS} per message).`);
+      } else if (rejected.length > 0) {
+        setSendError(`Skipped unsupported/large file(s): ${rejected.join(", ")}`);
+      }
+
+      const targetSessionId = session.id;
+      await Promise.all(
+        batch.map(async (file) => {
+          const localId = `m-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+          const kind = mediaKindForFile(file);
+          const filename = defaultMediaFilename(file);
+          const previewUrl = URL.createObjectURL(file);
+
+          setPendingMedia((prev) => [
+            ...prev,
+            { localId, status: "uploading", name: filename, kind, previewUrl },
+          ]);
+
+          try {
+            const dataUrl = await readFileAsDataUrl(file);
+            const res = await api.uploadSessionMedia(targetSessionId, dataUrl, filename);
+            setPendingMedia((prev) =>
+              prev.map((entry) =>
+                entry.localId === localId
+                  ? { localId, status: "ready", item: res.item, previewUrl }
+                  : entry
+              )
+            );
+          } catch (e) {
+            URL.revokeObjectURL(previewUrl);
+            setPendingMedia((prev) => prev.filter((entry) => entry.localId !== localId));
+            setSendError(e instanceof Error ? e.message : String(e));
+          }
+        })
+      );
+    },
+    [session.id]
+  );
+
+  const removePendingMedia = useCallback((localId: string) => {
+    setPendingMedia((prev) => {
+      const target = prev.find((m) => m.localId === localId);
+      if (target) {
+        URL.revokeObjectURL(target.previewUrl);
+        if (target.status === "ready") {
+          api.deleteMedia(target.item.id).catch(() => {});
+        }
+      }
+      return prev.filter((m) => m.localId !== localId);
+    });
+  }, []);
+
+  const handlePaste = useCallback(
+    (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+      const dt = e.clipboardData;
+      if (!dt) return;
+      const mediaFiles: File[] = [];
+      if (dt.items && dt.items.length > 0) {
+        for (const item of Array.from(dt.items)) {
+          if (
+            item.kind === "file" &&
+            (item.type.startsWith("image/") || item.type.startsWith("video/"))
+          ) {
+            const file = item.getAsFile();
+            if (file) mediaFiles.push(file);
+          }
+        }
+      } else if (dt.files && dt.files.length > 0) {
+        for (const file of Array.from(dt.files)) {
+          if (isSupportedMediaFile(file)) mediaFiles.push(file);
+        }
+      }
+      if (mediaFiles.length > 0) {
+        if (!dt.getData("text/plain")) {
+          e.preventDefault();
+        }
+        void attachFiles(mediaFiles);
+      }
+    },
+    [attachFiles]
+  );
+
+  const readyMedia = useMemo(
+    () =>
+      pendingMedia.filter(
+        (m): m is Extract<PendingMedia, { status: "ready" }> => m.status === "ready"
+      ),
+    [pendingMedia]
+  );
+  const uploadingMedia = useMemo(
+    () => pendingMedia.some((m) => m.status === "uploading"),
+    [pendingMedia]
+  );
+
   const send = async () => {
     const msg = input.trim();
-    if (!msg || sending) return;
+    if (sending || uploadingMedia || (!msg && readyMedia.length === 0)) return;
 
     // Some builtins are UI, not prompts: /model opens the picker the pill uses,
     // /settings opens the modal. Sending them to pi would just be a chat line.
-    const parsed = /^\/([\w-]+)\s*(.*)$/.exec(msg);
-    const client = parsed
-      ? commands.find((c) => c.name === parsed[1] && c.where === "client")
-      : undefined;
-    if (client && parsed) {
-      setInput("");
-      if (client.name === "model") setPanelRequest("model");
-      else await onClientCommand(client.name, parsed[2]);
-      return;
+    if (readyMedia.length === 0) {
+      const parsed = /^\/([\w-]+)\s*(.*)$/.exec(msg);
+      const client = parsed
+        ? commands.find((c) => c.name === parsed[1] && c.where === "client")
+        : undefined;
+      if (client && parsed) {
+        setInput("");
+        if (client.name === "model") setPanelRequest("model");
+        else await onClientCommand(client.name, parsed[2]);
+        return;
+      }
     }
 
+    const mediaSnapshot = readyMedia;
     setSending(true);
     setSendError(null);
     setInput("");
+    setPendingMedia([]);
     try {
-      const opts: { voice?: boolean; deliver?: "steer" | "followUp" } = {};
+      const opts: { voice?: boolean; deliver?: "steer" | "followUp"; mediaIds?: string[] } = {};
       if (voiceMode) opts.voice = true;
       if (running) opts.deliver = deliverMode;
+      if (mediaSnapshot.length > 0) {
+        opts.mediaIds = mediaSnapshot.map((m) => m.item.id);
+      }
       await onSend(msg, Object.keys(opts).length ? opts : undefined);
+      for (const m of mediaSnapshot) URL.revokeObjectURL(m.previewUrl);
     } catch (e) {
       setInput(msg);
+      setPendingMedia(mediaSnapshot);
       setSendError(e instanceof Error ? e.message : String(e));
     } finally {
       setSending(false);
@@ -883,9 +1113,10 @@ export function Chat({
         {items.map((item) => {
           if (item.kind === "user") {
             const { text, blocks } = splitContext(item.text);
+            const attachments = item.attachments ?? [];
             // Nothing but framing: the portal spoke, not a person. Drawing it as
             // a message bubble with no message in it reads as something broken.
-            if (!text) {
+            if (!text && attachments.length === 0) {
               return (
                 <div key={item.id} className="flex flex-wrap justify-end gap-1">
                   {blocks.map((b, i) => (
@@ -910,6 +1141,58 @@ export function Chat({
                     >
                       <LuAudioLines size={13} aria-hidden="true" />
                       <span>Audio</span>
+                    </div>
+                  )}
+                  {attachments.length > 0 && (
+                    <div
+                      className={`${text ? "mb-2" : ""} grid gap-1.5 ${
+                        attachments.length > 1 ? "grid-cols-2" : "grid-cols-1"
+                      }`}
+                    >
+                      {attachments.map((att) => (
+                        <div
+                          key={att.id}
+                          className="overflow-hidden rounded-xl border border-line/70 bg-surface/80"
+                        >
+                          {att.kind === "video" ? (
+                            <video
+                              src={att.url}
+                              controls
+                              playsInline
+                              preload="metadata"
+                              className="max-h-64 w-full max-w-sm bg-black"
+                            />
+                          ) : (
+                            <a
+                              href={att.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="block bg-canvas"
+                            >
+                              <img
+                                src={att.url}
+                                alt={att.title || att.filename}
+                                loading="lazy"
+                                className={`w-full object-contain ${
+                                  attachments.length > 1 ? "max-h-44" : "max-h-64 max-w-sm"
+                                }`}
+                              />
+                            </a>
+                          )}
+                          <div className="flex items-center gap-1.5 border-t border-line/50 px-2 py-1 text-[10px] text-fg-faint">
+                            <span className="min-w-0 flex-1 truncate" title={att.relPath || att.filename}>
+                              {att.filename}
+                            </span>
+                            <a
+                              href={att.url}
+                              download={att.filename || true}
+                              className="shrink-0 text-fg-subtle hover:text-fg"
+                            >
+                              Download
+                            </a>
+                          </div>
+                        </div>
+                      ))}
                     </div>
                   )}
                   {isEditing ? (
@@ -947,9 +1230,9 @@ export function Chat({
                         </button>
                       </div>
                     </div>
-                  ) : (
+                  ) : text ? (
                     <div className="whitespace-pre-wrap">{text}</div>
-                  )}
+                  ) : null}
                   {blocks.length > 0 && (
                     <div className="mt-1.5 flex flex-wrap justify-end gap-1">
                       {blocks.map((b, i) => (
@@ -1225,9 +1508,44 @@ export function Chat({
           e.preventDefault();
           send();
         }}
+        onDragOver={(e) => {
+          if (e.dataTransfer.types.includes("Files")) {
+            e.preventDefault();
+            if (!dragOver) setDragOver(true);
+          }
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setDragOver(false);
+          }
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragOver(false);
+          if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+            void attachFiles(e.dataTransfer.files);
+          }
+        }}
         className="px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 sm:px-6 sm:pb-5"
       >
-        <div className="prompt-shell relative mx-auto w-full max-w-3xl">
+        <div
+          className={`prompt-shell relative mx-auto w-full max-w-3xl transition ${
+            dragOver ? "ring-2 ring-accent/60" : ""
+          }`}
+        >
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept={MEDIA_ACCEPT}
+          multiple
+          className="hidden"
+          onChange={(e) => {
+            if (e.target.files && e.target.files.length > 0) {
+              void attachFiles(e.target.files);
+            }
+            e.target.value = "";
+          }}
+        />
         <div
           onPointerDown={dragComposerHeight}
           onDoubleClick={resetComposerHeight}
@@ -1413,6 +1731,56 @@ export function Chat({
             </button>
           </div>
         )}
+        {pendingMedia.length > 0 && (
+          <div className="mb-2 flex flex-wrap items-center gap-2 px-1">
+            {pendingMedia.map((m) => {
+              const kind = m.status === "ready" ? m.item.kind : m.kind;
+              const name = m.status === "ready" ? m.item.filename : m.name;
+              return (
+                <div
+                  key={m.localId}
+                  title={name}
+                  className="group/att relative h-16 w-16 overflow-hidden rounded-xl border border-line bg-canvas"
+                >
+                  {kind === "video" ? (
+                    <div className="relative h-full w-full bg-black">
+                      <video
+                        src={m.previewUrl}
+                        muted
+                        playsInline
+                        preload="metadata"
+                        className="h-full w-full object-cover opacity-85"
+                      />
+                      <span className="pointer-events-none absolute bottom-1 left-1 rounded bg-black/70 px-1 py-0.5 text-[9px] text-white">
+                        <LuFilm className="h-2.5 w-2.5" />
+                      </span>
+                    </div>
+                  ) : (
+                    <img
+                      src={m.previewUrl}
+                      alt={name}
+                      className="h-full w-full object-cover"
+                    />
+                  )}
+                  {m.status === "uploading" && (
+                    <div className="absolute inset-0 grid place-items-center bg-black/50 text-white">
+                      <LuLoader className="h-4 w-4 animate-spin" />
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => removePendingMedia(m.localId)}
+                    aria-label={`Remove ${name}`}
+                    title="Remove attachment"
+                    className="absolute right-1 top-1 grid h-5 w-5 place-items-center rounded-full bg-black/70 text-white transition hover:bg-danger"
+                  >
+                    <LuX className="h-3 w-3" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
         <textarea
           ref={textareaRef}
           value={input}
@@ -1420,6 +1788,7 @@ export function Chat({
             setInput(e.target.value);
             if (sendError) setSendError(null);
           }}
+          onPaste={handlePaste}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
@@ -1432,7 +1801,7 @@ export function Chat({
               ? deliverMode === "steer"
                 ? "pi is working — send to steer mid-run…"
                 : "pi is working — send to queue after this turn…"
-              : "Describe the task…"
+              : "Describe the task… (paste or drop images & videos)"
           }
           aria-label="Message"
           className="prompt-input resize-none"
@@ -1460,10 +1829,20 @@ export function Chat({
                   {deliverMode === "steer" ? "Steer" : "Queue"}
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={pendingMedia.length >= MAX_ATTACHMENTS}
+                title="Attach images or videos (or paste / drop)"
+                aria-label="Attach media"
+                className="rounded-lg p-1.5 text-fg-subtle transition hover:bg-fg/5 hover:text-fg disabled:opacity-40"
+              >
+                <LuImagePlus className="h-4 w-4" />
+              </button>
               <VoiceControl canvasOpen={canvasOpen} onCanvasMinimize={()=>setCanvasOpen(false)} onCanvasToggle={()=>setCanvasOpen(value=>!value)} key={session.id} sessionId={session.id} items={items} running={running} onSend={onSend} onAbort={onAbort} stageTarget={voiceHost} onModeChange={setVoiceMode} title={session.title} browserAvailable={browserUp} browserActivity={latestBrowserActivity(events)} terminalActivity={latestTerminalActivity(events)} toolEvents={events} />
-              {running && !input.trim() ? <button type="button" aria-label="Stop generation" title="Stop generation" onClick={onAbort} className="prompt-action prompt-stop">
+              {running && !input.trim() && pendingMedia.length === 0 ? <button type="button" aria-label="Stop generation" title="Stop generation" onClick={onAbort} className="prompt-action prompt-stop">
                 <LuSquare aria-hidden className="h-4 w-4" fill="currentColor" />
-              </button> : <button type="submit" aria-label="Send message" title={running ? 'Send follow-up' : 'Send message'} disabled={sending || !input.trim()}
+              </button> : <button type="submit" aria-label="Send message" title={running ? 'Send follow-up' : 'Send message'} disabled={sending || uploadingMedia || (!input.trim() && readyMedia.length === 0)}
                 className="prompt-action prompt-send">
                 <LuArrowUp aria-hidden className="h-5 w-5" />
               </button>}

@@ -14,6 +14,7 @@ from .api_agents import INTERNAL_TOKEN
 from .db import get_session
 from .httpd import App, Response, error_response
 from .media import (
+    ATTACHMENTS_SUBDIR,
     MAX_UPLOAD_BYTES,
     MediaError,
     call_image_edit,
@@ -476,6 +477,39 @@ def media_routes(app: App) -> None:
         if not media_store.delete_item(req.params["id"]):
             return error_response(404, "Not found")
         return {"ok": True}
+
+    @app.post("/api/sessions/:id/media/upload")
+    def session_media_upload(req):
+        session = get_session(req.params["id"])
+        if not session:
+            return error_response(404, "Not found")
+        body = req.json or {}
+        raw_b64 = str(body.get("dataUrl") or body.get("base64") or "").strip()
+        if not raw_b64:
+            return error_response(400, "dataUrl or base64 required")
+        if "," in raw_b64 and raw_b64.startswith("data:"):
+            raw_b64 = raw_b64.split(",", 1)[1]
+        try:
+            blob = base64.b64decode(raw_b64)
+        except Exception:
+            return error_response(400, "Invalid base64 media data")
+        if len(blob) > MAX_UPLOAD_BYTES:
+            return error_response(413, "Media file exceeds size limit")
+        try:
+            filename = body.get("filename") if isinstance(body.get("filename"), str) else None
+            title = str(body.get("title") or filename or "Attached media")
+            item = media_store.save_blob(
+                blob,
+                expected_kind=None,
+                title=title,
+                filename=filename,
+                session_id=session["id"],
+                workspace=session["workspace"],
+                subdir=ATTACHMENTS_SUBDIR,
+            )
+            return {"item": item}
+        except Exception as e:
+            return _media_err(e)
 
     @app.get("/api/sessions/:id/media")
     def session_workspace_media(req):

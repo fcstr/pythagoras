@@ -30,6 +30,7 @@ from .projects import is_within
 
 MEDIA_CONFIG_KEY = "media_config"
 GENERATED_SUBDIR = "generated"
+ATTACHMENTS_SUBDIR = "attachments"
 MAX_PROMPT_CHARS = 4000
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_EDIT_SOURCES = 8
@@ -636,6 +637,7 @@ class MediaStore:
         session_id: Optional[str] = None,
         workspace: Optional[str] = None,
         filename: Optional[str] = None,
+        subdir: str = GENERATED_SUBDIR,
     ) -> dict[str, Any]:
         info = sniff_media(data)
         if not info:
@@ -654,7 +656,8 @@ class MediaStore:
             fname = f"{fname}.{ext}"
 
         if workspace and os.path.isdir(workspace):
-            dest_dir = os.path.join(os.path.abspath(workspace), GENERATED_SUBDIR)
+            safe_sub = re.sub(r"[^A-Za-z0-9._-]+", "", subdir or GENERATED_SUBDIR) or GENERATED_SUBDIR
+            dest_dir = os.path.join(os.path.abspath(workspace), safe_sub)
         else:
             dest_dir = os.path.join(media_root(), f"{kind}s")
         os.makedirs(dest_dir, exist_ok=True)

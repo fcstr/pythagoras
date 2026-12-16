@@ -7,6 +7,7 @@ browser, voice, terminal, the SSE event stream, and the static web UI.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import threading
@@ -27,6 +28,7 @@ from .api_guard import guard_routes, internal_guard_routes
 from .api_kanban import internal_kanban_routes, kanban_routes
 from .api_mcp import mcp_routes
 from .api_media import internal_media_routes, media_routes
+from .media import media_store
 from .api_modes_tools import internal_modes_routes, modes_and_tools_routes
 from .api_ops import ops_routes
 from .api_packages import packages_routes
@@ -827,20 +829,69 @@ def build_app(web_dist: Optional[str] = None) -> App:
         if not session:
             return error_response(404, "Not found")
         body = req.json or {}
-        message = body.get("message")
-        if not isinstance(message, str) or not message.strip():
-            return error_response(400, "message required")
+        raw_message = body.get("message")
+        message = raw_message if isinstance(raw_message, str) else ""
+        raw_media_ids = body.get("mediaIds")
+        media_ids: list[str] = []
+        if raw_media_ids is not None:
+            if not isinstance(raw_media_ids, list):
+                return error_response(400, "mediaIds must be an array")
+            for mid in raw_media_ids:
+                if isinstance(mid, str) and mid.strip():
+                    media_ids.append(mid.strip())
+            if len(media_ids) > 8:
+                return error_response(400, "At most 8 media attachments per message")
+
+        if not message.strip() and not media_ids:
+            return error_response(400, "message or media required")
+
+        attachments: list[dict[str, Any]] = []
+        rpc_images: list[dict[str, str]] = []
+        for mid in media_ids:
+            item = media_store.get_item(mid)
+            found = media_store.get_item_file(mid) if item else None
+            if not item or not found:
+                return error_response(404, f"Media item not found: {mid}")
+            item_sid = item.get("sessionId")
+            if item_sid and item_sid != session["id"]:
+                return error_response(403, f"Media item does not belong to this session: {mid}")
+            fpath, mime, fname = found
+            attachments.append({
+                "id": item["id"],
+                "kind": item["kind"],
+                "filename": fname,
+                "mime": mime,
+                "url": item["url"],
+                "relPath": item.get("relPath"),
+                "title": item.get("title") or fname,
+                "sizeBytes": item.get("sizeBytes"),
+            })
+            if item["kind"] == "image":
+                with open(fpath, "rb") as f:
+                    b64 = base64.b64encode(f.read()).decode("ascii")
+                rpc_images.append({"type": "image", "data": b64, "mimeType": mime})
+
         deliver = body.get("deliver")
         prompt_opts: dict[str, Any] = {"voice": body.get("voice") is True}
         if deliver in ("steer", "followUp"):
             prompt_opts["streamingBehavior"] = deliver
+        if attachments:
+            prompt_opts["attachments"] = attachments
+        if rpc_images:
+            prompt_opts["images"] = rpc_images
         try:
             # Returns as soon as pi accepts the prompt. The run continues
             # server-side regardless of what this browser does next.
             sessions.prompt(session["id"], message, prompt_opts)
             # A chat with no name yet is named after its first message once pi
             # accepts it. Re-read so a concurrent manual rename is not overwritten.
-            auto = title_from(message)
+            title_seed = message.strip()
+            if not title_seed and attachments:
+                first = attachments[0]
+                title_seed = first.get("title") or first.get("filename") or (
+                    "Shared video" if first.get("kind") == "video" else "Shared image"
+                )
+            auto = title_from(title_seed)
             if auto:
                 latest = get_session(session["id"])
                 if latest and latest.get("auto_title"):

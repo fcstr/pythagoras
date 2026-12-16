@@ -210,6 +210,9 @@ class PiRpcClient:
         behavior = opts.get("streamingBehavior")
         if behavior in ("steer", "followUp"):
             payload["streamingBehavior"] = behavior
+        images = opts.get("images")
+        if isinstance(images, list) and images:
+            payload["images"] = images
         res = self.send("prompt", payload)
         if res.get("success") is False:
             raise PiError(res.get("error") or "pi rejected the prompt")

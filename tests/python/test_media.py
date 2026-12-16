@@ -234,6 +234,131 @@ class MediaApiTestCase(unittest.TestCase):
         finally:
             save_media_config({"image": {"enabled": False, "baseUrl": "", "apiKey": ""}, "video": {"enabled": False, "baseUrl": "", "apiKey": ""}})
 
+    def test_session_media_upload_and_prompt_with_attachments(self) -> None:
+        ws1 = os.path.join(app_mod.WORKSPACE_ROOT, "attach-chat-1")
+        ws2 = os.path.join(app_mod.WORKSPACE_ROOT, "attach-chat-2")
+        os.makedirs(ws1, exist_ok=True)
+        os.makedirs(ws2, exist_ok=True)
+        _, _, s1_raw = self._req("POST", "/api/sessions", {"workspace": ws1})
+        sid1 = json.loads(s1_raw.decode())["id"]
+        _, _, s2_raw = self._req("POST", "/api/sessions", {"workspace": ws2, "title": "Other"})
+        sid2 = json.loads(s2_raw.decode())["id"]
+
+        created_ids: list[str] = []
+        try:
+            # Upload pasted PNG image to session 1
+            png_data_url = "data:image/png;base64," + base64.b64encode(TINY_PNG).decode()
+            st, _, raw = self._req(
+                "POST",
+                f"/api/sessions/{sid1}/media/upload",
+                {"dataUrl": png_data_url, "filename": "screenshot.png"},
+            )
+            self.assertEqual(st, 200)
+            img_item = json.loads(raw.decode())["item"]
+            created_ids.append(img_item["id"])
+            self.assertEqual(img_item["kind"], "image")
+            self.assertEqual(img_item["sessionId"], sid1)
+            self.assertTrue((img_item.get("relPath") or "").startswith("attachments/"))
+
+            # Upload MP4 video to session 1
+            mp4_data_url = "data:video/mp4;base64," + base64.b64encode(TINY_MP4).decode()
+            st, _, raw = self._req(
+                "POST",
+                f"/api/sessions/{sid1}/media/upload",
+                {"dataUrl": mp4_data_url, "filename": "clip.mp4"},
+            )
+            self.assertEqual(st, 200)
+            vid_item = json.loads(raw.decode())["item"]
+            created_ids.append(vid_item["id"])
+            self.assertEqual(vid_item["kind"], "video")
+            self.assertTrue((vid_item.get("relPath") or "").startswith("attachments/"))
+
+            # Reject invalid media payload
+            st, _, _ = self._req(
+                "POST",
+                f"/api/sessions/{sid1}/media/upload",
+                {"base64": base64.b64encode(b"not-a-valid-media-file").decode()},
+            )
+            self.assertEqual(st, 400)
+
+            # Reject empty message without mediaIds
+            st, _, _ = self._req("POST", f"/api/sessions/{sid1}/prompt", {"message": "   "})
+            self.assertEqual(st, 400)
+
+            # Reject unknown mediaId
+            st, _, _ = self._req("POST", f"/api/sessions/{sid1}/prompt", {"message": "", "mediaIds": ["img-nope"]})
+            self.assertEqual(st, 404)
+
+            # Reject cross-session media attachment
+            st, _, _ = self._req(
+                "POST",
+                f"/api/sessions/{sid2}/prompt",
+                {"message": "steal", "mediaIds": [img_item["id"]]},
+            )
+            self.assertEqual(st, 403)
+
+            # Mock live pi client and send image-only + video+text prompts
+            sent_calls: list[tuple[str, dict]] = []
+
+            class FakeClient:
+                running = True
+                session_file = None
+
+                def is_idle(self) -> bool:
+                    return True
+
+                def get_commands(self) -> list:
+                    return []
+
+                def prompt(self, message: str, options: dict | None = None) -> None:
+                    sent_calls.append((message, dict(options or {})))
+
+            fake = FakeClient()
+            with mock.patch.object(app_mod.sessions, "_ensure_client", return_value=fake):
+                # 1) Image-only prompt (empty text)
+                st, _, _ = self._req(
+                    "POST",
+                    f"/api/sessions/{sid1}/prompt",
+                    {"message": "", "mediaIds": [img_item["id"]]},
+                )
+                self.assertEqual(st, 200)
+                self.assertEqual(len(sent_calls), 1)
+                pi_msg, pi_opts = sent_calls[0]
+                self.assertIn(f"[Attached image: {img_item['relPath']}]", pi_msg)
+                self.assertEqual(len(pi_opts.get("images") or []), 1)
+                self.assertEqual(pi_opts["images"][0]["type"], "image")
+                self.assertEqual(pi_opts["images"][0]["mimeType"], "image/png")
+                self.assertEqual(base64.b64decode(pi_opts["images"][0]["data"]), TINY_PNG)
+
+                # 2) Text + video prompt (video is referenced by path, not in RPC images)
+                st, _, _ = self._req(
+                    "POST",
+                    f"/api/sessions/{sid1}/prompt",
+                    {"message": "Summarize this clip", "mediaIds": [vid_item["id"]]},
+                )
+                self.assertEqual(st, 200)
+                self.assertEqual(len(sent_calls), 2)
+                pi_msg2, pi_opts2 = sent_calls[1]
+                self.assertIn("Summarize this clip", pi_msg2)
+                self.assertIn(f"[Attached video: {vid_item['relPath']}]", pi_msg2)
+                self.assertNotIn("images", pi_opts2)
+
+            # Verify portal_prompt events carry structured attachments without base64 blobs
+            st, _, ev_raw = self._req("GET", f"/api/sessions/{sid1}/events/before?before=999999")
+            self.assertEqual(st, 200)
+            events = json.loads(ev_raw.decode()).get("events") or []
+            prompts = [e for e in events if e.get("type") == "portal_prompt"]
+            self.assertEqual(len(prompts), 2)
+            self.assertEqual(prompts[0]["payload"]["message"], "")
+            self.assertEqual(prompts[0]["payload"]["attachments"][0]["id"], img_item["id"])
+            self.assertEqual(prompts[1]["payload"]["message"], "Summarize this clip")
+            self.assertEqual(prompts[1]["payload"]["attachments"][0]["id"], vid_item["id"])
+        finally:
+            for item_id in created_ids:
+                self._req("DELETE", f"/api/media/{item_id}")
+            self._req("DELETE", f"/api/sessions/{sid1}")
+            self._req("DELETE", f"/api/sessions/{sid2}")
+
 
 if __name__ == "__main__":
     unittest.main()

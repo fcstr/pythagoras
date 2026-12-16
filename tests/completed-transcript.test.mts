@@ -36,3 +36,12 @@ test('tool updates replace prior snapshots and disappear on completion', () => {
 test('restored live snapshots show writing activity instead of prefill', () => {
  assert.equal(activity([{seq:-4,type:'message_snapshot',payload:done.payload}]).label,'writing the reply');
 });
+
+test('portal_prompt preserves media attachments even with empty message', () => {
+ const att = { id: 'img-123', kind: 'image', filename: 'pasted.png', mime: 'image/png', url: '/api/media/img-123/file', relPath: 'attachments/pasted.png' };
+ const items = buildTranscript([{ seq: 5, type: 'portal_prompt', payload: { message: '', attachments: [att] } }]);
+ assert.equal(items.length, 1);
+ assert.equal(items[0].kind, 'user');
+ assert.equal((items[0] as any).text, '');
+ assert.deepEqual((items[0] as any).attachments, [att]);
+});

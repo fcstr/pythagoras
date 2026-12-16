@@ -452,7 +452,7 @@ export const api = {
   prompt: (
     id: string,
     message: string,
-    options?: { voice?: boolean; deliver?: "steer" | "followUp" }
+    options?: { voice?: boolean; deliver?: "steer" | "followUp"; mediaIds?: string[] }
   ) =>
     json<{ ok: true }>(`/api/sessions/${id}/prompt`, {
       method: "POST",
@@ -460,6 +460,7 @@ export const api = {
         message,
         ...(options?.voice ? { voice: true } : {}),
         ...(options?.deliver ? { deliver: options.deliver } : {}),
+        ...(options?.mediaIds?.length ? { mediaIds: options.mediaIds } : {}),
       }),
     }),
   respondUi: (
@@ -1130,6 +1131,11 @@ export const api = {
     json<{ item: MediaItem }>("/api/media/images/upload", {
       method: "POST",
       body: JSON.stringify({ dataUrl, filename }),
+    }),
+  uploadSessionMedia: (sessionId: string, dataUrl: string, filename?: string, title?: string) =>
+    json<{ item: MediaItem }>(`/api/sessions/${encodeURIComponent(sessionId)}/media/upload`, {
+      method: "POST",
+      body: JSON.stringify({ dataUrl, filename, title }),
     }),
   generateImage: (body: Record<string, unknown>) =>
     json<{ job?: MediaJob; items?: MediaItem[] }>("/api/media/images/generate", {
@@ -2245,6 +2251,17 @@ export interface MediaConfig {
     defaultFps: number;
     timeoutSeconds: number;
   };
+}
+
+export interface PromptAttachment {
+  id: string;
+  kind: "image" | "video";
+  filename: string;
+  mime: string;
+  url: string;
+  relPath?: string | null;
+  title?: string;
+  sizeBytes?: number;
 }
 
 export interface MediaItem {
