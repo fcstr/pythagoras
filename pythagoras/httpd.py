@@ -31,6 +31,7 @@ class Request:
         self.handler = handler
         self.method = handler.command
         self.path = handler.path.split("?", 1)[0]
+        self.client_ip = handler.client_address[0] if handler.client_address else ""
         self.query = {
             k: v[-1] if v else ""
             for k, v in urllib.parse.parse_qs(
@@ -269,12 +270,18 @@ class Handler(BaseHTTPRequestHandler):
         if isinstance(body, str):
             body = body.encode()
         try:
+            from .http_security import SECURITY_HEADERS
+
             self.send_response(out.status)
             ctype = out.content_type or (
                 "application/json" if out.headers.get("Content-Type") is None and _looks_json(body) else None
             )
             if ctype and "Content-Type" not in out.headers:
                 self.send_header("Content-Type", ctype)
+            existing_lower = {k.lower() for k in out.headers}
+            for sk, sv in SECURITY_HEADERS.items():
+                if sk.lower() not in existing_lower:
+                    self.send_header(sk, sv)
             for k, v in out.headers.items():
                 self.send_header(k, v)
             self.send_header("Content-Length", str(len(body)))

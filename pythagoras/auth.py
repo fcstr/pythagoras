@@ -1,8 +1,12 @@
-"""Shared-password gate — port of auth.ts.
+"""Portal authentication — DB-backed scrypt password, first-run setup,
+epoch-scoped session cookies, Bearer token support, and CSRF Origin checks.
 
-This portal can run arbitrary code on the host, so even on a Tailscale-only
-network it should not be drivable by anything that happens to reach the port.
-The cookie is an HMAC of an expiry stamp — no session store needed.
+Modes (`auth_mode()`):
+- `"none"`: `PORTAL_ALLOW_NO_PASSWORD` is explicitly enabled (binds 127.0.0.1).
+- `"password"`: an scrypt password hash is stored in SQLite `settings`
+  (auto-migrating `PORTAL_PASSWORD` env if set on first boot).
+- `"setup"`: neither a DB password nor `PORTAL_ALLOW_NO_PASSWORD` is set —
+  first-run UI lets the owner choose an initial password.
 """
 
 from __future__ import annotations
@@ -11,11 +15,25 @@ import hashlib
 import hmac
 import os
 import secrets
+import threading
 import time
 from typing import Optional
 
+from .db import get_setting, put_setting
+from .http_security import allow_no_password
+from .password import (
+    AUTH_EPOCH_KEY,
+    MIN_PASSWORD_LENGTH,
+    PASSWORD_HELD_KEY,
+    PASSWORD_KEY,
+    PASSWORD_SHORT_KEY,
+    SESSION_SECRET_KEY,
+    hash_password,
+    validate_new_password,
+    verify_password,
+)
+
 PASSWORD = os.environ.get("PORTAL_PASSWORD", "")
-SECRET = os.environ.get("PORTAL_SECRET") or secrets.token_hex(32)
 COOKIE = (
     "pi_portal_sequential_auth"
     if os.environ.get("VOICE_COMPARISON") == "true" or os.environ.get("VOICE_PIPELINE_MODE") == "sequential"
@@ -23,32 +41,137 @@ COOKIE = (
 )
 MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000  # 30 days
 
-AUTH_ENABLED = len(PASSWORD) > 0
-
-if not AUTH_ENABLED:
-    print(
-        "\n  WARNING: PORTAL_PASSWORD is not set — the portal is open to anyone who\n"
-        "  can reach it, and it can run arbitrary commands on this machine.\n"
-        "  Set PORTAL_PASSWORD (and PORTAL_SECRET to keep logins across restarts).\n"
-    )
+_init_lock = threading.Lock()
+_migrated = False
+_ephemeral_secret = secrets.token_hex(32)
 
 
-def _sign(expiry: int) -> str:
-    mac = hmac.new(SECRET.encode(), str(expiry).encode(), hashlib.sha256).hexdigest()
-    return f"{expiry}.{mac}"
+def _signing_secret() -> str:
+    env_secret = (os.environ.get("PORTAL_SECRET") or "").strip()
+    if env_secret:
+        return env_secret
+    try:
+        stored = get_setting(SESSION_SECRET_KEY)
+        if stored and len(stored) >= 32:
+            return stored
+        fresh = secrets.token_hex(32)
+        put_setting(SESSION_SECRET_KEY, fresh)
+        return fresh
+    except Exception:
+        return _ephemeral_secret
+
+
+# Kept as module attribute for backwards-compatible imports.
+SECRET = (os.environ.get("PORTAL_SECRET") or "").strip() or _ephemeral_secret
+
+
+def _current_epoch() -> str:
+    try:
+        val = get_setting(AUTH_EPOCH_KEY)
+        if val:
+            return val
+    except Exception:
+        pass
+    return "0"
+
+
+def _rotate_epoch() -> str:
+    new_epoch = secrets.token_hex(6)
+    put_setting(AUTH_EPOCH_KEY, new_epoch)
+    return new_epoch
+
+
+def ensure_password_migrated() -> None:
+    """One-time migration of legacy `PORTAL_PASSWORD` env into DB scrypt hash."""
+    global _migrated
+    if _migrated:
+        return
+    with _init_lock:
+        if _migrated:
+            return
+        _migrated = True
+        try:
+            existing = get_setting(PASSWORD_KEY)
+            held = get_setting(PASSWORD_HELD_KEY)
+            env_pw = os.environ.get("PORTAL_PASSWORD", "")
+            if not existing and not held and env_pw:
+                put_setting(PASSWORD_KEY, hash_password(env_pw))
+                put_setting(PASSWORD_HELD_KEY, "1")
+                if len(env_pw) < MIN_PASSWORD_LENGTH:
+                    put_setting(PASSWORD_SHORT_KEY, "1")
+        except Exception:
+            pass
+
+
+def auth_mode() -> str:
+    """Return `"none"`, `"password"`, or `"setup"`."""
+    if allow_no_password():
+        return "none"
+    ensure_password_migrated()
+    try:
+        if get_setting(PASSWORD_KEY):
+            return "password"
+    except Exception:
+        pass
+    # Fallback if DB not yet initialized but PORTAL_PASSWORD env is present.
+    if os.environ.get("PORTAL_PASSWORD", ""):
+        return "password"
+    return "setup"
+
+
+def auth_required() -> bool:
+    return auth_mode() != "none"
+
+
+def needs_setup() -> bool:
+    return auth_mode() == "setup"
+
+
+def password_is_short() -> bool:
+    ensure_password_migrated()
+    try:
+        return get_setting(PASSWORD_SHORT_KEY) == "1"
+    except Exception:
+        return False
+
+
+# Kept for backwards compatibility with callers referencing `AUTH_ENABLED`.
+AUTH_ENABLED = not allow_no_password()
+
+
+def _sign(expiry: int, epoch: Optional[str] = None) -> str:
+    ep = _current_epoch() if epoch is None else epoch
+    secret = _signing_secret().encode("utf-8")
+    payload = f"{expiry}.{ep}"
+    mac = hmac.new(secret, payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{payload}.{mac}"
 
 
 def _verify(token: Optional[str]) -> bool:
     if not token:
         return False
-    expiry_str, _, mac = token.partition(".")
+    parts = token.split(".")
+    secret = _signing_secret().encode("utf-8")
+    # Support both new 3-part (expiry.epoch.mac) and legacy 2-part (expiry.mac) tokens.
+    if len(parts) == 3:
+        expiry_str, epoch, mac = parts
+        if epoch != _current_epoch():
+            return False
+        payload = f"{expiry_str}.{epoch}"
+    elif len(parts) == 2:
+        expiry_str, mac = parts
+        if _current_epoch() != "0":
+            return False
+        payload = expiry_str
+    else:
+        return False
     try:
         expiry = int(expiry_str)
     except ValueError:
         return False
     if expiry < time.time() * 1000:
         return False
-    expected = hmac.new(SECRET.encode(), expiry_str.encode(), hashlib.sha256).hexdigest()
+    expected = hmac.new(secret, payload.encode("utf-8"), hashlib.sha256).hexdigest()
     return hmac.compare_digest(mac, expected)
 
 
@@ -57,14 +180,70 @@ def issue_cookie_value() -> tuple[str, str, int]:
     return COOKIE, _sign(int(time.time() * 1000) + MAX_AGE_MS), MAX_AGE_MS // 1000
 
 
+def clear_cookie_value() -> tuple[str, str, int]:
+    return COOKIE, "", 0
+
+
 def check_password(candidate) -> bool:
-    if not isinstance(candidate, str) or not AUTH_ENABLED:
+    if not isinstance(candidate, str) or auth_mode() != "password":
         return False
-    return hmac.compare_digest(candidate.encode(), PASSWORD.encode())
+    stored = get_setting(PASSWORD_KEY)
+    if stored:
+        return verify_password(candidate, stored)
+    env_pw = os.environ.get("PORTAL_PASSWORD", "")
+    return bool(env_pw) and hmac.compare_digest(candidate.encode("utf-8"), env_pw.encode("utf-8"))
+
+
+def setup_initial_password(password: object) -> Optional[str]:
+    """Set the initial password during first-run setup. Returns error string or None."""
+    if not needs_setup():
+        return "A password is already configured."
+    err = validate_new_password(password)
+    if err:
+        return err
+    assert isinstance(password, str)
+    put_setting(PASSWORD_KEY, hash_password(password))
+    put_setting(PASSWORD_HELD_KEY, "1")
+    put_setting(PASSWORD_SHORT_KEY, "0")
+    _rotate_epoch()
+    return None
+
+
+def change_password(current_password: object, new_password: object) -> tuple[int, Optional[str]]:
+    """Verify current password, store new scrypt hash, and rotate session epoch.
+
+    Returns `(status_code, error_message_or_None)`.
+    """
+    if auth_mode() != "password":
+        return 400, "Password login is not enabled."
+    if not check_password(current_password):
+        return 403, "The current password is wrong."
+    err = validate_new_password(new_password)
+    if err:
+        return 400, err
+    assert isinstance(new_password, str)
+    put_setting(PASSWORD_KEY, hash_password(new_password))
+    put_setting(PASSWORD_HELD_KEY, "1")
+    put_setting(PASSWORD_SHORT_KEY, "0")
+    _rotate_epoch()
+    return 200, None
+
+
+def _has_valid_bearer(req) -> bool:
+    env_secret = (os.environ.get("PORTAL_SECRET") or "").strip()
+    if not env_secret:
+        return False
+    auth_hdr = (req.headers.get("Authorization") or "").strip()
+    if not auth_hdr.lower().startswith("bearer "):
+        return False
+    supplied = auth_hdr[7:].strip()
+    return bool(supplied) and hmac.compare_digest(supplied, env_secret)
 
 
 def is_authed(req) -> bool:
-    return not AUTH_ENABLED or _verify(req.cookies.get(COOKIE))
+    if not auth_required():
+        return True
+    return _has_valid_bearer(req) or _verify(req.cookies.get(COOKIE))
 
 
 def is_https_request(req) -> bool:
@@ -129,7 +308,9 @@ def require_auth(req):
     """Middleware: None to continue, a 401/403 response to short-circuit."""
     from .httpd import error_response
 
-    if not AUTH_ENABLED:
+    if not auth_required():
+        return None
+    if _has_valid_bearer(req):
         return None
     if not _verify(req.cookies.get(COOKIE)):
         return error_response(401, "Unauthorized")
