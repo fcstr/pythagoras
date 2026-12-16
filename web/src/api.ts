@@ -488,6 +488,31 @@ export const api = {
       method: "PUT",
       body: JSON.stringify({ entry, from }),
     }),
+  setMcpServerExposure: (
+    name: string,
+    exposure: McpExposure,
+    description?: string
+  ) =>
+    json<{ ok: true; name: string; exposure: McpExposure }>(
+      `/api/mcp/servers/${encodeURIComponent(name)}/exposure`,
+      {
+        method: "PUT",
+        body: JSON.stringify({
+          exposure,
+          ...(description !== undefined ? { description } : {}),
+        }),
+      }
+    ),
+  saveMcpLazy: (body: {
+    limits?: { tokens: number; tools: number };
+    marks?: Record<string, "lazy" | "direct">;
+    autoEnableCodemode?: boolean;
+    applyToServers?: boolean;
+  }) =>
+    json<LazyToolConfig & { autoEnableCodemode: boolean }>("/api/mcp/lazy", {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
   deleteMcpServer: (name: string) =>
     json<{ ok: true }>(`/api/mcp/servers/${encodeURIComponent(name)}`, { method: "DELETE" }),
   saveMcpSettings: (settings: Record<string, unknown>) =>
@@ -1235,13 +1260,25 @@ export const api = {
       /** pi's own compaction tuning, which lives in its settings.json not ours. */
       compaction: CompactionSettings;
       compactionDefaults: CompactionSettings;
+      leanContext?: boolean;
+      leanStats?: LeanSkillsStats;
+      contextWindows?: ContextWindowConfig;
       executor: string;
       workspaceRoot: string;
     }>("/api/settings"),
-  saveSettings: (patch: Partial<GlobalSettings> & { keepRecentTokens?: number }) =>
+  saveSettings: (
+    patch: Partial<GlobalSettings> & {
+      keepRecentTokens?: number;
+      leanContext?: boolean;
+      defaultContextWindow?: number | null;
+    }
+  ) =>
     json<{
       settings: GlobalSettings;
       compaction: CompactionSettings;
+      leanContext?: boolean;
+      leanStats?: LeanSkillsStats;
+      contextWindows?: ContextWindowConfig;
       /** How many open sessions took the new compaction settings. */
       refreshed: number;
       note: string;
@@ -1249,6 +1286,18 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(patch),
     }),
+
+  contextWindows: () => json<ContextWindowConfig>("/api/context-windows"),
+  setModelContextWindow: (model: string, contextWindow: number) =>
+    json<ContextWindowConfig>("/api/context-windows", {
+      method: "PUT",
+      body: JSON.stringify({ model, contextWindow }),
+    }),
+  deleteModelContextWindow: (model: string) =>
+    json<ContextWindowConfig>(
+      `/api/context-windows?model=${encodeURIComponent(model)}`,
+      { method: "DELETE" }
+    ),
 
   channels: () =>
     json<{
@@ -1490,11 +1539,32 @@ export interface McpServerEntry {
   [key: string]: unknown;
 }
 
+export type McpExposure = "deferred" | "codemode" | "direct" | "hidden";
+
+export interface LazyToolConfig {
+  limits: { tokens: number; tools: number };
+  marks: Record<string, "lazy" | "direct">;
+}
+
+export interface LeanSkillsStats {
+  skillsCount: number;
+  fullChars: number;
+  leanChars: number;
+  savedTokens: number;
+}
+
+export interface ContextWindowConfig {
+  defaultContextWindow: number | null;
+  overrides: Record<string, number>;
+}
+
 export interface McpServerView {
   name: string;
   entry: McpServerEntry;
   transport: "stdio" | "http" | "socket" | "unknown";
   disabled: boolean;
+  exposure?: McpExposure;
+  description?: string;
 }
 
 export interface McpConfigView {
@@ -1505,6 +1575,8 @@ export interface McpConfigView {
   adapterSpec: string;
   servers: McpServerView[];
   settings: Record<string, unknown>;
+  autoEnableCodemode?: boolean;
+  lazy?: LazyToolConfig;
   raw: string;
   parseError: string | null;
 }

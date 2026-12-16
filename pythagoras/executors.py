@@ -165,6 +165,11 @@ def _pi_args(
         mode_instr = (opts.get("modeInstructions") or "").strip()
         if mode_instr:
             args.extend(["--append-system-prompt", mode_instr])
+        if opts.get("leanContext"):
+            args.append("--no-skills")
+            lean_skills = (opts.get("leanSkillsPrompt") or "").strip()
+            if lean_skills:
+                args.extend(["--append-system-prompt", lean_skills])
         guard_enabled = bool(opts.get("guardEnabled"))
         if guard_enabled:
             from .guard import OUTSIDE_CONTENT_GUIDELINE
@@ -209,6 +214,8 @@ def _pi_args(
                 for t in ("read", "bash", "edit", "write", "grep", "find", "ls")
                 if t not in excluded_set
             ]
+            if opts.get("toolSearchEnabled") and "tool_search" not in excluded_set:
+                enabled_modifiers.append("+tool_search")
             ext_args: list[str] = []
             if guard_enabled:
                 gext = os.path.join(_PI_EXTENSIONS_DIR, "guard.mjs")

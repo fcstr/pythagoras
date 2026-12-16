@@ -55,17 +55,21 @@ export function ContextPill({
   const [busy, setBusy] = useState<null | "compact" | "auto">(null);
   /** Read when the popup opens rather than with the transcript — it is pi's file. */
   const [keepRecent, setKeepRecent] = useState<number | null>(null);
+  const [ctxInput, setCtxInput] = useState("");
+  const [savingCtx, setSavingCtx] = useState(false);
   /** pi refuses to compact a short session, so its reason has to be visible. */
   const [note, setNote] = useState<{ text: string; error: boolean } | null>(null);
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!open || keepRecent !== null) return;
+    if (!open) return;
+    setCtxInput(cfg.stats.contextUsage.contextWindow ? String(cfg.stats.contextUsage.contextWindow) : "");
+    if (keepRecent !== null) return;
     api
       .settings()
       .then((r) => setKeepRecent(r.compaction.keepRecentTokens))
       .catch(() => {});
-  }, [open, keepRecent]);
+  }, [open, keepRecent, cfg.stats.contextUsage.contextWindow]);
 
   useEffect(() => {
     if (!open) return;
@@ -241,6 +245,47 @@ export function ContextPill({
               </div>
             ))}
           </dl>
+
+          {cfg.state.model?.id && (
+            <div className="mt-3 border-t border-line pt-2.5">
+              <p className="mb-1 text-[11px] text-fg-subtle">Override model context window</p>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="number"
+                  min={1024}
+                  max={10000000}
+                  step={1024}
+                  value={ctxInput}
+                  onChange={(e) => setCtxInput(e.target.value)}
+                  placeholder="Tokens"
+                  className="min-w-0 flex-1 rounded-lg border border-line bg-raised/60 px-2 py-1 font-mono text-[11px] text-fg outline-none focus:border-accent/60"
+                />
+                <button
+                  type="button"
+                  disabled={savingCtx || !ctxInput.trim()}
+                  onClick={async () => {
+                    setSavingCtx(true);
+                    setNote(null);
+                    try {
+                      const spec = cfg.state.model.provider
+                        ? `${cfg.state.model.provider}/${cfg.state.model.id}`
+                        : cfg.state.model.id;
+                      await api.setModelContextWindow(spec, Number(ctxInput));
+                      await onChanged();
+                      setNote({ text: "Context window updated.", error: false });
+                    } catch (e) {
+                      setNote({ text: (e as Error).message, error: true });
+                    } finally {
+                      setSavingCtx(false);
+                    }
+                  }}
+                  className="rounded-lg bg-accent/12 px-2 py-1 text-[11px] text-accent hover:bg-accent/20 disabled:opacity-40"
+                >
+                  {savingCtx ? "…" : "Set"}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

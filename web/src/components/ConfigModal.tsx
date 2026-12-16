@@ -22,7 +22,15 @@ import {
   LuTriangleAlert,
   LuUsers,
 } from "react-icons/lu";
-import { api, type ExtensionInfo, type GlobalSettings, type ReportTarget, type ReportTo } from "../api";
+import {
+  api,
+  type ContextWindowConfig,
+  type ExtensionInfo,
+  type GlobalSettings,
+  type LeanSkillsStats,
+  type ReportTarget,
+  type ReportTo,
+} from "../api";
 import { ChannelsPanel } from "./ChannelsPanel";
 import { GuardSettings } from "./GuardSettings";
 import { SkillsPanel } from "./SkillsPanel";
@@ -415,6 +423,16 @@ function GeneralPanel({ onError }: { onError: (e: string) => void }) {
   const [busy, setBusy] = useState(false);
   const [keepRecent, setKeepRecent] = useState<number | null>(null);
   const [applied, setApplied] = useState<string | null>(null);
+  const [leanContext, setLeanContext] = useState(false);
+  const [leanStats, setLeanStats] = useState<LeanSkillsStats | null>(null);
+  const [ctxWindows, setCtxWindows] = useState<ContextWindowConfig>({
+    defaultContextWindow: null,
+    overrides: {},
+  });
+  const [defaultCtxInput, setDefaultCtxInput] = useState("");
+  const [newModelSpec, setNewModelSpec] = useState("");
+  const [newModelCtx, setNewModelCtx] = useState("");
+  const [ctxBusy, setCtxBusy] = useState(false);
 
   const load = () =>
     api
@@ -423,6 +441,11 @@ function GeneralPanel({ onError }: { onError: (e: string) => void }) {
         setStored(r.stored);
         setDefaults(r.defaults);
         setKeepRecent(r.compaction.keepRecentTokens);
+        setLeanContext(Boolean(r.leanContext));
+        setLeanStats(r.leanStats ?? null);
+        const cw = r.contextWindows ?? { defaultContextWindow: null, overrides: {} };
+        setCtxWindows(cw);
+        setDefaultCtxInput(cw.defaultContextWindow ? String(cw.defaultContextWindow) : "");
         setMeta({
           executor: r.executor,
           workspaceRoot: r.workspaceRoot,
@@ -567,6 +590,176 @@ function GeneralPanel({ onError }: { onError: (e: string) => void }) {
             above it reaches sessions that are already open.
           </p>
           {applied && <p className="mt-1 text-xs text-ok">{applied}</p>}
+        </div>
+      </Section>
+
+      <Section
+        title="Lean startup context"
+        hint="List skills as one-liners in the initial system prompt and let the agent read full SKILL.md bodies only when needed."
+      >
+        <div className="flex items-start justify-between gap-3 rounded-xl border border-line bg-raised/40 p-3">
+          <div className="min-w-0 flex-1">
+            <p className="text-sm text-fg">One-liner skill index</p>
+            <p className="mt-0.5 text-xs text-fg-faint">
+              {leanStats && leanStats.skillsCount > 0
+                ? `${leanStats.skillsCount} enabled skill${leanStats.skillsCount === 1 ? "" : "s"} — saves ~${formatTokens(leanStats.savedTokens)} tokens at session start.`
+                : "Keeps initial system prompt compact when skills are installed."}
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={leanContext}
+            aria-label="Enable lean startup context"
+            disabled={busy}
+            onClick={async () => {
+              const next = !leanContext;
+              setLeanContext(next);
+              try {
+                const res = await api.saveSettings({ leanContext: next });
+                if (res.leanStats) setLeanStats(res.leanStats);
+              } catch (e) {
+                setLeanContext(!next);
+                onError((e as Error).message);
+              }
+            }}
+            className={`relative mt-0.5 h-5 w-9 shrink-0 rounded-full transition disabled:opacity-40 ${
+              leanContext ? "bg-accent" : "bg-raised ring-1 ring-inset ring-line"
+            }`}
+          >
+            <span
+              className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all ${
+                leanContext ? "left-[1.125rem]" : "left-0.5"
+              }`}
+            />
+          </button>
+        </div>
+      </Section>
+
+      <Section
+        title="Context windows"
+        hint="Override context window sizes for local or custom models, plus an optional fallback default when a model does not report one."
+      >
+        <div className="space-y-3 rounded-xl border border-line bg-raised/40 p-3">
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="min-w-0 flex-1">
+              <span className="text-xs text-fg-muted">Default context window (tokens)</span>
+              <input
+                type="number"
+                min={1024}
+                max={10000000}
+                step={1024}
+                value={defaultCtxInput}
+                onChange={(e) => setDefaultCtxInput(e.target.value)}
+                placeholder="Model default (e.g. 131072)"
+                className={`${inputCls} mt-1 font-mono`}
+              />
+            </label>
+            <button
+              type="button"
+              disabled={ctxBusy}
+              onClick={async () => {
+                setCtxBusy(true);
+                try {
+                  const val = defaultCtxInput.trim() ? Number(defaultCtxInput) : null;
+                  const res = await api.saveSettings({ defaultContextWindow: val });
+                  if (res.contextWindows) {
+                    setCtxWindows(res.contextWindows);
+                    setDefaultCtxInput(
+                      res.contextWindows.defaultContextWindow
+                        ? String(res.contextWindows.defaultContextWindow)
+                        : "",
+                    );
+                  }
+                } catch (e) {
+                  onError((e as Error).message);
+                } finally {
+                  setCtxBusy(false);
+                }
+              }}
+              className={primaryCls}
+            >
+              Save default
+            </button>
+          </div>
+
+          <div className="border-t border-line pt-3">
+            <p className="mb-2 text-xs text-fg-muted">Per-model overrides</p>
+            {Object.keys(ctxWindows.overrides).length > 0 && (
+              <ul className="mb-2.5 space-y-1">
+                {Object.entries(ctxWindows.overrides).map(([spec, tok]) => (
+                  <li
+                    key={spec}
+                    className="flex items-center gap-2 rounded-lg border border-line bg-surface/60 px-2.5 py-1.5 text-xs"
+                  >
+                    <span className="min-w-0 flex-1 truncate font-mono text-fg">{spec}</span>
+                    <span className="shrink-0 font-mono tabular-nums text-fg-muted">
+                      {tok.toLocaleString()} tokens
+                    </span>
+                    <button
+                      type="button"
+                      disabled={ctxBusy}
+                      aria-label={`Remove context window override for ${spec}`}
+                      onClick={async () => {
+                        setCtxBusy(true);
+                        try {
+                          setCtxWindows(await api.deleteModelContextWindow(spec));
+                        } catch (e) {
+                          onError((e as Error).message);
+                        } finally {
+                          setCtxBusy(false);
+                        }
+                      }}
+                      className="rounded p-1 text-fg-faint hover:text-danger disabled:opacity-40"
+                    >
+                      <LuTrash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                value={newModelSpec}
+                onChange={(e) => setNewModelSpec(e.target.value)}
+                placeholder="provider/modelId"
+                className={`${inputCls} min-w-0 flex-1 basis-40 font-mono text-xs`}
+              />
+              <input
+                type="number"
+                min={1024}
+                max={10000000}
+                step={1024}
+                value={newModelCtx}
+                onChange={(e) => setNewModelCtx(e.target.value)}
+                placeholder="e.g. 262144"
+                className={`${inputCls} w-32 font-mono text-xs`}
+              />
+              <button
+                type="button"
+                disabled={ctxBusy || !newModelSpec.trim() || !newModelCtx.trim()}
+                onClick={async () => {
+                  setCtxBusy(true);
+                  try {
+                    const next = await api.setModelContextWindow(
+                      newModelSpec.trim(),
+                      Number(newModelCtx),
+                    );
+                    setCtxWindows(next);
+                    setNewModelSpec("");
+                    setNewModelCtx("");
+                  } catch (e) {
+                    onError((e as Error).message);
+                  } finally {
+                    setCtxBusy(false);
+                  }
+                }}
+                className={btnCls}
+              >
+                Add
+              </button>
+            </div>
+          </div>
         </div>
       </Section>
 

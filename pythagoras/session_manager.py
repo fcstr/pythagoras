@@ -440,10 +440,12 @@ class SessionManager:
         # restart relaunched pi on the default model, quietly undoing the pick.
         from .agents import resolve_session_agent
         from .api_agents import INTERNAL_TOKEN
+        from .api_mcp import has_deferred_mcp_servers
         from .chat_modes import effective_excluded_tools, get_mode
         from .executors import build_host_launch_spec, has_real_gemini_key, has_real_openrouter_key
         from .sandbox import identity_of, prepare_folder, project_skill_paths, resolve_pi_module_path, sandbox_on
         from .subagents import subagents
+        from .tool_lazy import build_lean_skills_prompt, get_lean_context
 
         settings = get_settings()
         provider = session.get("provider") or settings.get("provider")
@@ -468,6 +470,9 @@ class SessionManager:
             temp_note = f"\n\nPreferred response temperature: {mode_entry['temperature']}."
             mode_instructions = (mode_instructions + temp_note).strip()
         exclude_tools = effective_excluded_tools(session)
+        lean_enabled = get_lean_context()
+        lean_skills_prompt = build_lean_skills_prompt()[0] if lean_enabled else ""
+        tool_search_enabled = has_deferred_mcp_servers()
 
         sandbox_opts: dict[str, Any] = {"sandboxEnabled": False}
         if EXECUTOR_KIND == "host" and sandbox_on():
@@ -499,6 +504,9 @@ class SessionManager:
             "subagentMode": sub_cfg.get("mode", "background"),
             "subagentMaxParallel": sub_cfg.get("maxParallel", 3),
             "modeInstructions": mode_instructions,
+            "leanContext": lean_enabled,
+            "leanSkillsPrompt": lean_skills_prompt,
+            "toolSearchEnabled": tool_search_enabled,
             "excludeTools": exclude_tools,
             "askUserEnabled": session_kind == "task" and not session.get("parent_id"),
             "chatHistoryEnabled": session_kind in ("task", "agent"),
