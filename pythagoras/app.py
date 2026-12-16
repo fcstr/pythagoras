@@ -26,6 +26,7 @@ from .api_guard import guard_routes, internal_guard_routes
 from .api_kanban import internal_kanban_routes, kanban_routes
 from .api_mcp import mcp_routes
 from .api_modes_tools import internal_modes_routes, modes_and_tools_routes
+from .api_ops import ops_routes
 from .api_packages import packages_routes
 from .api_people import people_routes
 from .api_projects import projects_routes
@@ -36,7 +37,34 @@ from .api_subagents import internal_subagent_routes, subagent_routes
 from .api_terminal import terminal_routes
 from .api_updater import updater, updater_routes
 from .api_voice import start_maintenance as start_voice_maintenance, voice_routes
-from .auth import AUTH_ENABLED, check_password, is_authed, is_https_request, issue_cookie_value, require_auth
+from .auth import (
+    AUTH_ENABLED,
+    auth_mode,
+    auth_required,
+    change_password,
+    check_password,
+    clear_cookie_value,
+    is_authed,
+    is_https_request,
+    issue_cookie_value,
+    needs_setup,
+    password_is_short,
+    require_auth,
+    setup_initial_password,
+)
+from .http_security import bind_host, login_throttle
+from .logs import install_log_capture
+from .oidc import (
+    OidcConfigError,
+    clear_sso_settings,
+    discover_provider,
+    get_sso_settings,
+    is_sso_only,
+    oidc_flows,
+    public_sso_view,
+    save_sso_settings,
+    validate_sso_input,
+)
 from .browser_frames import watch_browser_frames
 from .browser_proxy import mount_browser_proxy
 from .channel_supervisor import channel_supervisor
@@ -129,23 +157,10 @@ def build_app(web_dist: Optional[str] = None) -> App:
 
     # --- auth ---
 
-    # Registered before the auth gate below, like the Express version: a
-    # browser that cannot reach these can never log in. Middleware runs in
-    # registration order, so the gate is `use()`d after these two routes.
-    @app.get("/api/auth/status")
-    def auth_status(req):
-        return {"authRequired": AUTH_ENABLED, "authed": is_authed(req)}
-
-    @app.post("/api/auth/login")
-    def auth_login(req):
-        if not AUTH_ENABLED:
-            return {"ok": True}
-        body = req.json or {}
-        if not check_password(body.get("password")):
-            return error_response(401, "Wrong password")
-        name, value, max_age = issue_cookie_value()
+    def _cookie_headers(req, *, clear: bool = False) -> dict[str, str]:
+        name, value, max_age = clear_cookie_value() if clear else issue_cookie_value()
         https = is_https_request(req)
-        return json_response({"ok": True}, headers={
+        return {
             "Set-Cookie": set_cookie_header(
                 name,
                 value,
@@ -154,7 +169,102 @@ def build_app(web_dist: Optional[str] = None) -> App:
                 secure=https,
                 partitioned=https,
             ),
-        })
+        }
+
+    # Registered before the auth gate below: a browser that cannot reach these
+    # can never sign in or complete first-run setup.
+    @app.get("/api/auth/status")
+    def auth_status(req):
+        sso = public_sso_view()
+        return {
+            "authRequired": auth_required(),
+            "authed": is_authed(req),
+            "mode": auth_mode(),
+            "needsSetup": needs_setup(),
+            "passwordShort": password_is_short(),
+            "sso": {
+                "enabled": sso["enabled"],
+                "only": sso["only"],
+                "name": (sso["settings"] or {}).get("name") if sso["settings"] else None,
+            },
+        }
+
+    @app.post("/api/auth/setup")
+    def auth_setup(req):
+        if not needs_setup():
+            return error_response(409, "A password is already configured")
+        body = req.json or {}
+        err = setup_initial_password(body.get("password"))
+        if err:
+            return error_response(400, err)
+        login_throttle.clear(req.client_ip)
+        return json_response({"ok": True}, headers=_cookie_headers(req))
+
+    @app.post("/api/auth/login")
+    def auth_login(req):
+        if not auth_required():
+            return {"ok": True}
+        if needs_setup():
+            return error_response(409, "Set an initial password first")
+        if is_sso_only():
+            return error_response(403, "Password login is disabled — sign in with single sign-on")
+        retry_after = login_throttle.check(req.client_ip)
+        if retry_after is not None:
+            return json_response(
+                {"error": f"Too many login attempts. Try again in {retry_after}s."},
+                status=429,
+                headers={"Retry-After": str(retry_after)},
+            )
+        body = req.json or {}
+        if not check_password(body.get("password")):
+            return error_response(401, "Wrong password")
+        login_throttle.clear(req.client_ip)
+        return json_response({"ok": True}, headers=_cookie_headers(req))
+
+    @app.post("/api/auth/logout")
+    def auth_logout(req):
+        end_url = oidc_flows.end_session_url()
+        return json_response(
+            {"ok": True, **({"endSessionUrl": end_url} if end_url else {})},
+            headers=_cookie_headers(req, clear=True),
+        )
+
+    @app.get("/api/auth/oidc/start")
+    def auth_oidc_start(req):
+        if not auth_required():
+            return Response(302, b"", headers={"Location": "/"})
+        try:
+            redirect_to = oidc_flows.begin()
+        except OidcConfigError as e:
+            return error_response(400, str(e))
+        return Response(302, b"", headers={"Location": redirect_to, "Cache-Control": "no-store"})
+
+    @app.get("/api/auth/oidc/callback")
+    def auth_oidc_callback(req):
+        import urllib.parse
+
+        err_param = (req.query.get("error") or "").strip()
+        if err_param:
+            desc = (req.query.get("error_description") or err_param).strip()
+            return Response(
+                302,
+                b"",
+                headers={"Location": f"/?sso_error={urllib.parse.quote(desc[:200])}"},
+            )
+        code = (req.query.get("code") or "").strip()
+        state = (req.query.get("state") or "").strip()
+        if not code or not state:
+            return error_response(400, "Missing OIDC code or state")
+        try:
+            oidc_flows.finish(code=code, state=state)
+        except OidcConfigError as e:
+            return Response(
+                302,
+                b"",
+                headers={"Location": f"/?sso_error={urllib.parse.quote(str(e)[:200])}"},
+            )
+        headers = {**_cookie_headers(req), "Location": "/", "Cache-Control": "no-store"}
+        return Response(302, b"", headers=headers)
 
     internal_agent_routes(app)
     internal_subagent_routes(app)
@@ -163,6 +273,54 @@ def build_app(web_dist: Optional[str] = None) -> App:
     internal_guard_routes(app)
 
     app.use("/api", require_auth)
+
+    # --- authenticated password & SSO management ---
+
+    @app.post("/api/auth/password")
+    def auth_password_change(req):
+        if not auth_required():
+            return error_response(400, "Authentication is disabled")
+        retry_after = login_throttle.check(req.client_ip)
+        if retry_after is not None:
+            return json_response(
+                {"error": f"Too many attempts. Try again in {retry_after}s."},
+                status=429,
+                headers={"Retry-After": str(retry_after)},
+            )
+        body = req.json or {}
+        status_code, err = change_password(body.get("currentPassword"), body.get("newPassword"))
+        if err:
+            return error_response(status_code, err)
+        login_throttle.clear(req.client_ip)
+        return json_response({"ok": True}, headers=_cookie_headers(req))
+
+    @app.get("/api/auth/sso")
+    def auth_sso_get(_req):
+        return {**public_sso_view(), "mode": auth_mode()}
+
+    @app.put("/api/auth/sso")
+    def auth_sso_put(req):
+        if auth_mode() != "password":
+            return error_response(400, "Configure a password before setting up single sign-on")
+        body = req.json or {}
+        if not check_password(body.get("currentPassword")):
+            return error_response(403, "The current password is wrong.")
+        try:
+            validated = validate_sso_input(body.get("settings"), existing=get_sso_settings())
+            if body.get("skipDiscovery") is not True:
+                discover_provider(validated["issuer"])
+        except OidcConfigError as e:
+            return error_response(400, str(e))
+        save_sso_settings(validated, only=bool(body.get("only")))
+        return {**public_sso_view(), "mode": auth_mode()}
+
+    @app.delete("/api/auth/sso")
+    def auth_sso_delete(req):
+        body = req.json or {}
+        if auth_mode() == "password" and not check_password(body.get("currentPassword")):
+            return error_response(403, "The current password is wrong.")
+        clear_sso_settings()
+        return {**public_sso_view(), "mode": auth_mode()}
 
     # --- global settings (defaults for every new session) ---
 
@@ -1117,6 +1275,7 @@ def build_app(web_dist: Optional[str] = None) -> App:
     voice_routes(app)
     terminal_routes(app)
     updater_routes(app)
+    ops_routes(app)
     # Before the SPA fallback, which answers everything that is not /api.
     mount_browser_proxy(app)
 
@@ -1158,6 +1317,7 @@ def web_dist_path() -> str:
 
 
 def run() -> None:
+    install_log_capture()
     # On PATH via the image, but a volume that predates it has no such
     # directory — docker only seeds a volume that is empty, so an existing
     # deploy would carry a PATH entry pointing at nothing.
@@ -1171,7 +1331,8 @@ def run() -> None:
     runner_ok = sessions.ensure_runner()
 
     app = build_app(web_dist_path())
-    server = make_server(app, PORT, "0.0.0.0")
+    listen_host = bind_host(auth_required())
+    server = make_server(app, PORT, listen_host)
 
     # Canvases mid-write when the portal stopped are interrupted, not active.
     get_db().execute(
@@ -1179,12 +1340,12 @@ def run() -> None:
         "agent_read_revision = revision WHERE active_call IS NOT NULL"
     )
 
-    print(f"pythagoras (python) listening on :{PORT}")
+    print(f"pythagoras (python) listening on {listen_host}:{PORT}")
     print(f"  local bin: {BIN_DIR}")
     print(f"  executor: {EXECUTOR_KIND}")
     print(f"  runner:   {'daemon (sessions survive restarts)' if runner_ok else 'in-process'}")
     print(f"  workspaces: {WORKSPACE_ROOT}")
-    print(f"  auth:     {'password' if AUTH_ENABLED else 'DISABLED'}")
+    print(f"  auth:     {auth_mode()}")
 
     # Re-apply OS sandbox permissions/sudoers if enabled (skips deep walk when unchanged).
     from .sandbox import apply_on_start as apply_sandbox_on_start
