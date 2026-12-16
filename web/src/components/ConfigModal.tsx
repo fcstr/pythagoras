@@ -8,12 +8,14 @@ import {
   LuExternalLink,
   LuFileJson,
   LuGitFork,
+  LuKeyRound,
   LuLock,
   LuPlug,
   LuPuzzle,
   LuRadio,
   LuWrench,
   LuRefreshCw,
+  LuScrollText,
   LuServer,
   LuShield,
   LuSlidersHorizontal,
@@ -31,8 +33,10 @@ import {
   type ReportTarget,
   type ReportTo,
 } from "../api";
+import { AuthPanel } from "./AuthPanel";
 import { ChannelsPanel } from "./ChannelsPanel";
 import { GuardSettings } from "./GuardSettings";
+import { LogsPanel } from "./LogsPanel";
 import { SkillsPanel } from "./SkillsPanel";
 import { McpPanel } from "./McpPanel";
 import { ModesPanel } from "./ModesPanel";
@@ -46,6 +50,7 @@ import { Modal } from "./Modal";
 
 export type Tab =
   | "general"
+  | "auth"
   | "modes"
   | "subagents"
   | "guard"
@@ -56,6 +61,7 @@ export type Tab =
   | "skills"
   | "mcp"
   | "extensions"
+  | "logs"
   | "updates"
   | "advanced";
 
@@ -68,6 +74,12 @@ const TABS: { id: Tab; label: string; icon: ReactNode; hint: string }[] = [
     label: "General",
     icon: <LuSlidersHorizontal />,
     hint: "Defaults applied to new sessions",
+  },
+  {
+    id: "auth",
+    label: "Auth",
+    icon: <LuKeyRound />,
+    hint: "Portal password, sign out, and OpenID Connect SSO",
   },
   {
     id: "modes",
@@ -124,6 +136,7 @@ const TABS: { id: Tab; label: string; icon: ReactNode; hint: string }[] = [
     hint: "Servers the agent can pull tools from",
   },
   { id: "extensions", label: "Extensions", icon: <LuBlocks />, hint: "Install and manage packages" },
+  { id: "logs", label: "Logs", icon: <LuScrollText />, hint: "Live server logs and database backups" },
   { id: "updates", label: "Updates", icon: <LuDownload />, hint: "Git-tag auto-updater and live reload" },
   { id: "advanced", label: "Advanced", icon: <LuFileJson />, hint: "pi's raw settings file" },
 ];
@@ -215,6 +228,7 @@ export function ConfigModal({
       )}
 
       {nav.kind === "tab" && nav.id === "general" && <GeneralPanel onError={setError} />}
+      {nav.kind === "tab" && nav.id === "auth" && <AuthPanel onError={setError} />}
       {nav.kind === "tab" && nav.id === "modes" && <ModesPanel onError={setError} />}
       {nav.kind === "tab" && nav.id === "subagents" && <SubagentSettingsPanel onError={setError} />}
       {nav.kind === "tab" && nav.id === "guard" && (
@@ -235,6 +249,7 @@ export function ConfigModal({
           onConfigure={(spec) => setNav({ kind: "ext", spec })}
         />
       )}
+      {nav.kind === "tab" && nav.id === "logs" && <LogsPanel onError={setError} />}
       {nav.kind === "tab" && nav.id === "updates" && <UpdatesPanel onError={setError} />}
       {nav.kind === "tab" && nav.id === "advanced" && (
         <AdvancedPanel settingsPath={settingsPath} onError={setError} />

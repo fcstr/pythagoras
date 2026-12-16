@@ -326,9 +326,43 @@ export const api = {
   connectVoice: () => json<VoiceConfig>('/api/voice/connect', {method:'POST'}),
   voice: () => json<VoiceConfig>("/api/voice"),
   setVoice: (value: VoiceConfig) => json<VoiceConfig>("/api/voice", { method: "PUT", body: JSON.stringify(value) }),
-  authStatus: () => json<{ authRequired: boolean; authed: boolean }>("/api/auth/status"),
+  authStatus: () => json<AuthStatus>("/api/auth/status"),
+  setupPassword: (password: string) =>
+    json<{ ok: true }>("/api/auth/setup", { method: "POST", body: JSON.stringify({ password }) }),
   login: (password: string) =>
     json<{ ok: true }>("/api/auth/login", { method: "POST", body: JSON.stringify({ password }) }),
+  logout: () => json<{ ok: true; endSessionUrl?: string }>("/api/auth/logout", { method: "POST" }),
+  changePassword: (currentPassword: string, newPassword: string) =>
+    json<{ ok: true }>("/api/auth/password", {
+      method: "POST",
+      body: JSON.stringify({ currentPassword, newPassword }),
+    }),
+  sso: () => json<SsoState>("/api/auth/sso"),
+  saveSso: (payload: { currentPassword: string; settings: SsoInput; only: boolean }) =>
+    json<SsoState>("/api/auth/sso", { method: "PUT", body: JSON.stringify(payload) }),
+  deleteSso: (currentPassword: string) =>
+    json<SsoState>("/api/auth/sso", {
+      method: "DELETE",
+      body: JSON.stringify({ currentPassword }),
+    }),
+  logs: (opts?: { since?: number; level?: LogLevel; limit?: number }) => {
+    const q = new URLSearchParams();
+    if (opts?.since !== undefined) q.set("since", String(opts.since));
+    if (opts?.level) q.set("level", opts.level);
+    if (opts?.limit !== undefined) q.set("limit", String(opts.limit));
+    const qs = q.toString();
+    return json<LogsResponse>(`/api/logs${qs ? `?${qs}` : ""}`);
+  },
+  backups: () => json<{ dir: string; backups: BackupInfo[] }>("/api/backups"),
+  createBackup: (label?: string) =>
+    json<{ backup: BackupInfo; backups: BackupInfo[] }>("/api/backups", {
+      method: "POST",
+      body: JSON.stringify(label ? { label } : {}),
+    }),
+  deleteBackup: (name: string) =>
+    json<{ ok: true; backups: BackupInfo[] }>(`/api/backups/${encodeURIComponent(name)}`, {
+      method: "DELETE",
+    }),
   workspaces: () => json<{ root: string; workspaces: Workspace[] }>("/api/workspaces"),
   createWorkspace: (name: string) =>
     json<Workspace>("/api/workspaces", { method: "POST", body: JSON.stringify({ name }) }),
@@ -2022,6 +2056,70 @@ export interface SandboxReport {
   warnings: string[];
 }
 
+export interface AuthStatus {
+  authRequired: boolean;
+  authed: boolean;
+  mode?: "none" | "password" | "setup";
+  needsSetup?: boolean;
+  passwordShort?: boolean;
+  sso?: {
+    enabled: boolean;
+    only: boolean;
+    name: string | null;
+  };
+}
+
+export interface SsoInput {
+  issuer: string;
+  clientId: string;
+  clientSecret?: string | null;
+  redirectUrl: string;
+  scopes: string;
+  name: string;
+  endSession: boolean;
+}
+
+export interface SsoState {
+  enabled: boolean;
+  only: boolean;
+  mode: string;
+  callbackPath: string;
+  settings: {
+    issuer: string;
+    clientId: string;
+    hasSecret: boolean;
+    redirectUrl: string;
+    scopes: string;
+    name: string;
+    endSession: boolean;
+  } | null;
+}
+
+export type LogLevel = "debug" | "info" | "warn" | "error";
+
+export interface LogLine {
+  id: number;
+  at: string;
+  level: LogLevel;
+  text: string;
+}
+
+export interface LogsResponse {
+  boot: string;
+  level: string;
+  keep: number;
+  chars: number;
+  last: number;
+  gap: boolean;
+  lines: LogLine[];
+}
+
+export interface BackupInfo {
+  name: string;
+  size: number;
+  createdAt: string;
+}
+
 export interface DocSummary {
   id: string;
   folder: string;
@@ -2081,7 +2179,6 @@ export interface DocDetail {
   revisions: DocRevisionSummary[];
   threads: DocThread[];
 }
-
 export interface SandboxState {
   policy: SandboxPolicy;
   defaults: SandboxPolicy;

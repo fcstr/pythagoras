@@ -2,7 +2,7 @@ import { appendLiveEvent, resetLiveEvents } from "./live-events";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { LuMenu, LuX } from "react-icons/lu";
 import { Navigate, Route, Routes, useNavigate, useParams } from "react-router-dom";
-import { api, type PortalEvent, type Session, type SessionStatus } from "./api";
+import { api, type AuthStatus, type PortalEvent, type Session, type SessionStatus } from "./api";
 import { Sidebar } from "./components/Sidebar";
 import { Chat } from "./components/Chat";
 import { Login } from "./components/Login";
@@ -24,27 +24,40 @@ import { usePlaces } from "./use-session-folders";
 const LEGACY_TABS: Record<string, Tab> = { session: "general", global: "general" };
 
 export default function App() {
-  const [authed, setAuthed] = useState<boolean | null>(null);
+  const [auth, setAuth] = useState<AuthStatus | null>(null);
+  const [authFailed, setAuthFailed] = useState(false);
 
   useEffect(() => {
     api
       .authStatus()
-      .then((s) => setAuthed(s.authed))
-      .catch(() => setAuthed(false));
+      .then((s) => setAuth(s))
+      .catch(() => setAuthFailed(true));
   }, []);
 
-  if (authed === null) {
+  if (auth === null && !authFailed) {
     return (
-      <div className="flex h-screen items-center justify-center text-sm text-fg-subtle">Loading…</div>
+      <div className="flex h-[100dvh] items-center justify-center text-sm text-fg-subtle">
+        Loading…
+      </div>
     );
   }
-  if (!authed) {
+  if (!auth?.authed) {
     return (
       <>
         <div className="fixed right-4 top-4 z-10">
           <ThemeSwitcher />
         </div>
-        <Login onSuccess={() => setAuthed(true)} />
+        <Login
+          status={auth}
+          onSuccess={() =>
+            setAuth((prev) => ({
+              authRequired: prev?.authRequired ?? true,
+              authed: true,
+              mode: "password",
+              needsSetup: false,
+            }))
+          }
+        />
       </>
     );
   }
