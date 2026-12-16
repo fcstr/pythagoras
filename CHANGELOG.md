@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.11 (2026-12-16)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Other Changes
+* feat: multi-side dockable panels, curated themes (Warm/Dusk/etc.), mobile drawers, and PWA by @fcstr in https://github.com/fcstr/pythagoras/pull/46
+* feat: add available-update toast with one-click Update action by @fcstr in https://github.com/fcstr/pythagoras/pull/45
+* feat: lazy MCP tool_search controls, lean startup skills index, and per-model context windows by @fcstr in https://github.com/fcstr/pythagoras/pull/47
+
+
+**Full Changelog**: https://github.com/fcstr/pythagoras/compare/v0.1.10...v0.1.11
+
 ## 0.1.10 (2026-12-15)
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
