@@ -8,6 +8,7 @@ import {
   LuExternalLink,
   LuFileJson,
   LuGitFork,
+  LuImage,
   LuKeyRound,
   LuLock,
   LuPlug,
@@ -37,6 +38,7 @@ import { AuthPanel } from "./AuthPanel";
 import { ChannelsPanel } from "./ChannelsPanel";
 import { GuardSettings } from "./GuardSettings";
 import { LogsPanel } from "./LogsPanel";
+import { MediaSettingsPanel } from "./MediaSettingsPanel";
 import { SkillsPanel } from "./SkillsPanel";
 import { McpPanel } from "./McpPanel";
 import { ModesPanel } from "./ModesPanel";
@@ -60,6 +62,7 @@ export type Tab =
   | "add-ons"
   | "skills"
   | "mcp"
+  | "media"
   | "extensions"
   | "logs"
   | "updates"
@@ -134,6 +137,12 @@ const TABS: { id: Tab; label: string; icon: ReactNode; hint: string }[] = [
     label: "MCP",
     icon: <LuPlug />,
     hint: "Servers the agent can pull tools from",
+  },
+  {
+    id: "media",
+    label: "Media",
+    icon: <LuImage />,
+    hint: "Image & video generation and editing endpoints",
   },
   { id: "extensions", label: "Extensions", icon: <LuBlocks />, hint: "Install and manage packages" },
   { id: "logs", label: "Logs", icon: <LuScrollText />, hint: "Live server logs and database backups" },
@@ -240,6 +249,7 @@ export function ConfigModal({
       {nav.kind === "tab" && nav.id === "add-ons" && <PortalExtensions onError={setError} />}
       {nav.kind === "tab" && nav.id === "skills" && <SkillsPanel onError={setError} />}
       {nav.kind === "tab" && nav.id === "mcp" && <McpPanel onError={setError} />}
+      {nav.kind === "tab" && nav.id === "media" && <MediaSettingsPanel onError={setError} />}
       {nav.kind === "tab" && nav.id === "extensions" && (
         <ExtensionsPanel
           extensions={extensions}

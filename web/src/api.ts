@@ -1111,6 +1111,44 @@ export const api = {
       { method: "DELETE" }
     ),
 
+  // --- Media Studio & Generation ---
+
+  mediaConfig: () => json<MediaConfig>("/api/media/config"),
+  saveMediaConfig: (patch: Record<string, unknown>) =>
+    json<MediaConfig>("/api/media/config", { method: "PUT", body: JSON.stringify(patch) }),
+  media: (opts?: { kind?: "image" | "video"; q?: string; sessionId?: string }) => {
+    const q = new URLSearchParams();
+    if (opts?.kind) q.set("kind", opts.kind);
+    if (opts?.q?.trim()) q.set("q", opts.q.trim());
+    if (opts?.sessionId) q.set("sessionId", opts.sessionId);
+    const qs = q.toString();
+    return json<{ config: MediaConfig; items: MediaItem[]; jobs: MediaJob[] }>(
+      `/api/media${qs ? `?${qs}` : ""}`
+    );
+  },
+  uploadMediaImage: (dataUrl: string, filename?: string) =>
+    json<{ item: MediaItem }>("/api/media/images/upload", {
+      method: "POST",
+      body: JSON.stringify({ dataUrl, filename }),
+    }),
+  generateImage: (body: Record<string, unknown>) =>
+    json<{ job?: MediaJob; items?: MediaItem[] }>("/api/media/images/generate", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  editImage: (body: Record<string, unknown>) =>
+    json<{ job?: MediaJob; items?: MediaItem[] }>("/api/media/images/edit", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  generateVideo: (body: Record<string, unknown>) =>
+    json<{ job?: MediaJob; items?: MediaItem[] }>("/api/media/videos/generate", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  deleteMedia: (id: string) =>
+    json<{ ok: true }>(`/api/media/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
   // --- Workspace Files panel ---
 
   filesList: (sessionId: string, path = "") =>
@@ -2179,6 +2217,64 @@ export interface DocDetail {
   revisions: DocRevisionSummary[];
   threads: DocThread[];
 }
+export interface MediaConfig {
+  imageReady: boolean;
+  editReady: boolean;
+  videoReady: boolean;
+  image: {
+    enabled: boolean;
+    baseUrl: string;
+    hasApiKey: boolean;
+    model: string;
+    defaultSize: string;
+    outputFormat: "png" | "jpeg" | "webp";
+    compression: number;
+    sdCppExtra: boolean;
+    timeoutSeconds: number;
+    editBaseUrl: string;
+    hasEditApiKey: boolean;
+    editModel: string;
+  };
+  video: {
+    enabled: boolean;
+    baseUrl: string;
+    hasApiKey: boolean;
+    model: string;
+    defaultSize: string;
+    defaultFrames: number;
+    defaultFps: number;
+    timeoutSeconds: number;
+  };
+}
+
+export interface MediaItem {
+  id: string;
+  kind: "image" | "video";
+  filename: string;
+  mime: string;
+  sizeBytes: number;
+  prompt: string;
+  title: string;
+  model: string;
+  params: Record<string, unknown>;
+  sessionId: string | null;
+  workspace: string | null;
+  relPath: string | null;
+  url: string;
+  createdAt: string;
+}
+
+export interface MediaJob {
+  id: string;
+  kind: "image" | "video";
+  prompt: string;
+  status: "running" | "done" | "error";
+  startedAt: string;
+  finishedAt?: string;
+  error: string | null;
+  itemIds: string[];
+}
+
 export interface SandboxState {
   policy: SandboxPolicy;
   defaults: SandboxPolicy;

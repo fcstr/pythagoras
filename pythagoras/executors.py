@@ -112,6 +112,13 @@ _DOCS_TOOL_SET = frozenset({
     "doc_edit",
     "doc_comment",
 })
+_MEDIA_TOOL_SET = frozenset({
+    "generate_image",
+    "edit_image",
+    "generate_video",
+    "show_image",
+    "show_video",
+})
 
 
 def agent_context_files(agent_home_dir: Optional[str], role: Optional[str] = None) -> list[str]:
@@ -261,6 +268,13 @@ def _pi_args(
                 if os.path.isfile(ext):
                     ext_args.extend(["-e", ext])
                     for t in sorted(_DOCS_TOOL_SET):
+                        if t not in excluded_set:
+                            enabled_modifiers.append(f"+{t}")
+            if opts.get("mediaEnabled") and not (_MEDIA_TOOL_SET <= excluded_set):
+                ext = os.path.join(_PI_EXTENSIONS_DIR, "media.mjs")
+                if os.path.isfile(ext):
+                    ext_args.extend(["-e", ext])
+                    for t in sorted(_MEDIA_TOOL_SET):
                         if t not in excluded_set:
                             enabled_modifiers.append(f"+{t}")
             if enabled_modifiers:

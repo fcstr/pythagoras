@@ -26,6 +26,7 @@ from .api_git import git_routes
 from .api_guard import guard_routes, internal_guard_routes
 from .api_kanban import internal_kanban_routes, kanban_routes
 from .api_mcp import mcp_routes
+from .api_media import internal_media_routes, media_routes
 from .api_modes_tools import internal_modes_routes, modes_and_tools_routes
 from .api_ops import ops_routes
 from .api_packages import packages_routes
@@ -272,6 +273,7 @@ def build_app(web_dist: Optional[str] = None) -> App:
     internal_modes_routes(app)
     internal_kanban_routes(app)
     internal_docs_routes(app)
+    internal_media_routes(app)
     internal_guard_routes(app)
 
     app.use("/api", require_auth)
@@ -1265,6 +1267,7 @@ def build_app(web_dist: Optional[str] = None) -> App:
     modes_and_tools_routes(app)
     kanban_routes(app)
     docs_routes(app, lambda: WORKSPACE_ROOT)
+    media_routes(app)
     files_routes(app)
     git_routes(app)
     guard_routes(app)

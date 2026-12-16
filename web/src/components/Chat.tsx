@@ -1095,6 +1095,19 @@ export function Chat({
             }
             const flag = item.flagged;
             const flagTrusted = flag ? trustedFlagIds.has(flag.id) : false;
+            const media =
+              item.status === "done" &&
+              item.details?.media &&
+              typeof item.details.media === "object" &&
+              typeof item.details.media.url === "string"
+                ? (item.details.media as {
+                    kind?: string;
+                    url: string;
+                    title?: string;
+                    filename?: string;
+                    relPath?: string;
+                  })
+                : null;
             return (
               <div key={item.id}>
                 <div className="flex items-center gap-2 py-0.5 font-mono text-[11px] text-fg-faint">
@@ -1104,6 +1117,43 @@ export function Chat({
                   <span className="shrink-0 text-fg-subtle">{item.name}</span>
                   {item.detail && <span className="truncate opacity-60">{item.detail}</span>}
                 </div>
+                {media && (
+                  <div className="mt-1.5 max-w-md overflow-hidden rounded-xl border border-line bg-surface/70">
+                    {media.kind === "video" ? (
+                      <video
+                        src={media.url}
+                        controls
+                        playsInline
+                        preload="metadata"
+                        className="max-h-72 w-full bg-black"
+                      />
+                    ) : (
+                      <a href={media.url} target="_blank" rel="noreferrer" className="block bg-canvas">
+                        <img
+                          src={media.url}
+                          alt={media.title || media.filename || "Generated image"}
+                          loading="lazy"
+                          className="max-h-72 w-full object-contain"
+                        />
+                      </a>
+                    )}
+                    <div className="flex items-center gap-2 border-t border-line/70 px-3 py-1.5 text-xs text-fg-muted">
+                      <span className="min-w-0 flex-1 truncate">{media.title || media.filename}</span>
+                      {media.relPath && (
+                        <span className="shrink-0 font-mono text-[10px] text-fg-faint">
+                          {media.relPath}
+                        </span>
+                      )}
+                      <a
+                        href={media.url}
+                        download={media.filename || true}
+                        className="shrink-0 rounded border border-line px-2 py-0.5 text-[11px] text-fg-muted hover:text-fg"
+                      >
+                        Download
+                      </a>
+                    </div>
+                  </div>
+                )}
                 {flag && (
                   <div
                     className={`mt-1 flex flex-wrap items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs ${

@@ -38,6 +38,11 @@ KNOWN_TOOLS: tuple[dict[str, str], ...] = (
     {"name": "doc_create", "group": "Documents", "description": "Create a new Markdown document in documents/"},
     {"name": "doc_edit", "group": "Documents", "description": "Apply quoted edits to a document at a specific revision"},
     {"name": "doc_comment", "group": "Documents", "description": "Comment, reply, or resolve a thread on a document"},
+    {"name": "generate_image", "group": "Media", "description": "Generate an image from a prompt and display it in chat"},
+    {"name": "edit_image", "group": "Media", "description": "Edit an existing workspace image and display the result"},
+    {"name": "generate_video", "group": "Media", "description": "Generate a video clip from a prompt or starting frame"},
+    {"name": "show_image", "group": "Media", "description": "Display an existing workspace image inline in chat"},
+    {"name": "show_video", "group": "Media", "description": "Display an existing workspace video inline in chat"},
 )
 
 KNOWN_TOOL_NAMES = frozenset(t["name"] for t in KNOWN_TOOLS)
