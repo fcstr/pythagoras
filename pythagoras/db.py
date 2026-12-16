@@ -293,6 +293,52 @@ CREATE TABLE IF NOT EXISTS kanban_session_boards (
   board_id TEXT NOT NULL,
   updated_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS documents (
+  id TEXT PRIMARY KEY,
+  folder_path TEXT NOT NULL,
+  filename TEXT NOT NULL,
+  title TEXT NOT NULL,
+  revision INTEGER NOT NULL DEFAULT 1,
+  updated_by TEXT NOT NULL DEFAULT 'user',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE(folder_path, filename)
+);
+CREATE INDEX IF NOT EXISTS idx_documents_folder ON documents(folder_path, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS document_revisions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  doc_id TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  markdown TEXT NOT NULL,
+  author TEXT NOT NULL DEFAULT 'user',
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_doc_revisions_doc ON document_revisions(doc_id, revision DESC);
+
+CREATE TABLE IF NOT EXISTS document_threads (
+  id TEXT PRIMARY KEY,
+  doc_id TEXT NOT NULL,
+  quote TEXT NOT NULL DEFAULT '',
+  resolved INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_doc_threads_doc ON document_threads(doc_id, created_at ASC);
+
+CREATE TABLE IF NOT EXISTS document_comments (
+  id TEXT PRIMARY KEY,
+  thread_id TEXT NOT NULL,
+  author TEXT NOT NULL DEFAULT 'user',
+  body TEXT NOT NULL,
+  edited INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_doc_comments_thread ON document_comments(thread_id, created_at ASC);
 """
 
 

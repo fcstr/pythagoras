@@ -105,6 +105,13 @@ _KANBAN_TOOL_SET = frozenset({
     "kanban_move_card",
     "kanban_archive_card",
 })
+_DOCS_TOOL_SET = frozenset({
+    "doc_list",
+    "doc_read",
+    "doc_create",
+    "doc_edit",
+    "doc_comment",
+})
 
 
 def agent_context_files(agent_home_dir: Optional[str], role: Optional[str] = None) -> list[str]:
@@ -247,6 +254,13 @@ def _pi_args(
                 if os.path.isfile(ext):
                     ext_args.extend(["-e", ext])
                     for t in sorted(_KANBAN_TOOL_SET):
+                        if t not in excluded_set:
+                            enabled_modifiers.append(f"+{t}")
+            if opts.get("docsEnabled") and not (_DOCS_TOOL_SET <= excluded_set):
+                ext = os.path.join(_PI_EXTENSIONS_DIR, "docs.mjs")
+                if os.path.isfile(ext):
+                    ext_args.extend(["-e", ext])
+                    for t in sorted(_DOCS_TOOL_SET):
                         if t not in excluded_set:
                             enabled_modifiers.append(f"+{t}")
             if enabled_modifiers:

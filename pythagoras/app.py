@@ -19,6 +19,7 @@ from .agents import DEFAULT_AGENT, agent_of, default_agent, get_agent
 from .api_agents import agents_routes, internal_agent_routes
 from .api_browser import browser_routes, pin_connection
 from .api_channels import channels_routes
+from .api_docs import docs_routes, internal_docs_routes
 from .api_extensions import extensions_routes
 from .api_files import files_routes
 from .api_git import git_routes
@@ -160,6 +161,7 @@ def build_app(web_dist: Optional[str] = None) -> App:
     internal_subagent_routes(app)
     internal_modes_routes(app)
     internal_kanban_routes(app)
+    internal_docs_routes(app)
     internal_guard_routes(app)
 
     app.use("/api", require_auth)
@@ -1104,6 +1106,7 @@ def build_app(web_dist: Optional[str] = None) -> App:
     subagent_routes(app)
     modes_and_tools_routes(app)
     kanban_routes(app)
+    docs_routes(app, lambda: WORKSPACE_ROOT)
     files_routes(app)
     git_routes(app)
     guard_routes(app)

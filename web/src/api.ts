@@ -1012,6 +1012,71 @@ export const api = {
       body: JSON.stringify(input ?? {}),
     }),
 
+  // --- Workspace Documents ---
+
+  docs: (query = "") =>
+    json<{ folders: DocFolder[] }>(
+      `/api/docs${query.trim() ? `?q=${encodeURIComponent(query.trim())}` : ""}`
+    ),
+  doc: (id: string) => json<DocDetail>(`/api/docs/${encodeURIComponent(id)}`),
+  createDoc: (body: { folder: string; title: string; markdown?: string; filename?: string }) =>
+    json<DocDetail>("/api/docs", { method: "POST", body: JSON.stringify(body) }),
+  saveDoc: (
+    id: string,
+    body: { markdown: string; base?: number; title?: string; note?: string; force?: boolean }
+  ) =>
+    json<DocDetail>(`/api/docs/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  renameDoc: (id: string, title: string, filename?: string) =>
+    json<DocDetail>(`/api/docs/${encodeURIComponent(id)}/rename`, {
+      method: "POST",
+      body: JSON.stringify({ title, ...(filename ? { filename } : {}) }),
+    }),
+  deleteDoc: (id: string) =>
+    json<{ ok: true }>(`/api/docs/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  docRevision: (id: string, rev: number) =>
+    json<{
+      docId: string;
+      revision: number;
+      title: string;
+      markdown: string;
+      author: string;
+      note: string;
+      createdAt: string;
+    }>(`/api/docs/${encodeURIComponent(id)}/revisions/${rev}`),
+  restoreDocRevision: (id: string, revision: number) =>
+    json<DocDetail>(`/api/docs/${encodeURIComponent(id)}/restore`, {
+      method: "POST",
+      body: JSON.stringify({ revision }),
+    }),
+  createDocThread: (id: string, body: { body: string; quote?: string }) =>
+    json<{ thread: DocThread; threads: DocThread[] }>(
+      `/api/docs/${encodeURIComponent(id)}/threads`,
+      { method: "POST", body: JSON.stringify(body) }
+    ),
+  replyDocThread: (id: string, threadId: string, body: string) =>
+    json<{ thread: DocThread; threads: DocThread[] }>(
+      `/api/docs/${encodeURIComponent(id)}/threads/${encodeURIComponent(threadId)}/comments`,
+      { method: "POST", body: JSON.stringify({ body }) }
+    ),
+  resolveDocThread: (id: string, threadId: string, body?: string) =>
+    json<{ thread: DocThread; threads: DocThread[] }>(
+      `/api/docs/${encodeURIComponent(id)}/threads/${encodeURIComponent(threadId)}/resolve`,
+      { method: "POST", body: JSON.stringify(body ? { body } : {}) }
+    ),
+  reopenDocThread: (id: string, threadId: string) =>
+    json<{ thread: DocThread; threads: DocThread[] }>(
+      `/api/docs/${encodeURIComponent(id)}/threads/${encodeURIComponent(threadId)}/reopen`,
+      { method: "POST" }
+    ),
+  deleteDocThread: (id: string, threadId: string) =>
+    json<{ ok: true; threads: DocThread[] }>(
+      `/api/docs/${encodeURIComponent(id)}/threads/${encodeURIComponent(threadId)}`,
+      { method: "DELETE" }
+    ),
+
   // --- Workspace Files panel ---
 
   filesList: (sessionId: string, path = "") =>
@@ -1955,6 +2020,66 @@ export interface SandboxReport {
   ok: boolean;
   done: string[];
   warnings: string[];
+}
+
+export interface DocSummary {
+  id: string;
+  folder: string;
+  filename: string;
+  title: string;
+  revision: number;
+  updatedBy: string;
+  openThreads: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DocFolder {
+  path: string;
+  name: string;
+  kind: "agent" | "project" | string;
+  documents: DocSummary[];
+}
+
+export interface DocRevisionSummary {
+  revision: number;
+  title: string;
+  author: string;
+  note: string;
+  createdAt: string;
+}
+
+export interface DocComment {
+  id: string;
+  author: string;
+  body: string;
+  edited: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DocThread {
+  id: string;
+  docId: string;
+  quote: string;
+  resolved: boolean;
+  createdAt: string;
+  updatedAt: string;
+  comments: DocComment[];
+}
+
+export interface DocDetail {
+  id: string;
+  folder: string;
+  filename: string;
+  title: string;
+  revision: number;
+  updatedBy: string;
+  createdAt: string;
+  updatedAt: string;
+  markdown: string;
+  revisions: DocRevisionSummary[];
+  threads: DocThread[];
 }
 
 export interface SandboxState {
