@@ -452,7 +452,7 @@ class SemverAndUpdaterTestCase(unittest.TestCase):
                 upd._stop.set()
                 return True
 
-            with mock.patch.object(upd._stop, "wait", side_effect=fake_wait):
+            with mock.patch.object(upd._wake, "wait", side_effect=fake_wait):
                 upd._poll_loop()
 
             self.assertTrue(restarted.wait(timeout=10.0), "expected autoApply poll loop to trigger restart")
@@ -749,6 +749,30 @@ class SemverAndUpdaterTestCase(unittest.TestCase):
         finally:
             srv.shutdown()
             srv.server_close()
+
+    def test_update_config_wakes_sleeping_poll_loop(self) -> None:
+        tmp = tempfile.mkdtemp(prefix="pyt-upd-wake-")
+        checked = threading.Event()
+        calls: list[int] = []
+
+        def fake_fetch() -> list[str]:
+            calls.append(1)
+            checked.set()
+            return ["v0.1.0"]
+
+        upd = Updater(repo_root=tmp, tag_fetcher=fake_fetch)
+        try:
+            # Start with a long 6-hour interval — the loop sleeps during initial delay.
+            upd.update_config({"enabled": True, "autoApply": False, "intervalMinutes": 360})
+            upd.start()
+            # Changing config must wake the sleeping poll loop immediately (well under 10s).
+            time.sleep(0.05)
+            upd.update_config({"autoApply": True, "intervalMinutes": 5})
+            self.assertTrue(checked.wait(timeout=2.0), "update_config did not wake poll loop")
+            self.assertGreaterEqual(len(calls), 1)
+        finally:
+            upd.stop()
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":

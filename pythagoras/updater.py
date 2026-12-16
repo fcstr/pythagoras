@@ -261,6 +261,7 @@ class Updater:
         self._tag_fetcher = tag_fetcher
         self._lock = threading.RLock()
         self._stop = threading.Event()
+        self._wake = threading.Event()
         self._thread: Optional[threading.Thread] = None
 
         self._state = "idle"  # idle | checking | updating | restarting | error
@@ -297,6 +298,9 @@ class Updater:
             kv["updater.repo"] = patch["repo"].strip()
         if kv:
             set_settings(kv)
+            # Wake a sleeping poll loop immediately so interval or auto-apply
+            # changes take effect right away instead of waiting out the old timer.
+            self._wake.set()
         return self.config()
 
     # --- status ---
@@ -554,16 +558,18 @@ class Updater:
         if self._thread is not None and self._thread.is_alive():
             return
         self._stop.clear()
+        self._wake.clear()
         self._thread = threading.Thread(target=self._poll_loop, daemon=True)
         self._thread.start()
 
     def stop(self) -> None:
         self._stop.set()
+        self._wake.set()
 
     def _poll_loop(self) -> None:
         # Initial check shortly after boot so startup isn't slowed down.
-        if self._stop.wait(10.0):
-            return
+        self._wake.wait(10.0)
+        self._wake.clear()
         while not self._stop.is_set():
             cfg = self.config()
             if cfg["enabled"]:
@@ -574,7 +580,8 @@ class Updater:
                             self.start_update(st["latestVersion"])
                         except Exception as e:
                             self._log(f"Auto-update skipped: {e}")
-            self._stop.wait(cfg["intervalMinutes"] * 60)
+            self._wake.wait(cfg["intervalMinutes"] * 60)
+            self._wake.clear()
 
 
 # --- Docker self-replacement helper (executed in ephemeral container) ---
