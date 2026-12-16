@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.13 (2026-12-16)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Other Changes
+* feat: DB-backed auth & setup, OIDC/SSO, security hardening, live logs, and online SQLite backups by @fcstr in https://github.com/fcstr/pythagoras/pull/51
+* feat: workspace Documents library, revision history, comment threads, and agent doc_* tools by @fcstr in https://github.com/fcstr/pythagoras/pull/52
+* feat: Media Studio, image/video generation & editing, inline chat cards, and agent media tools by @fcstr in https://github.com/fcstr/pythagoras/pull/54
+
+
+**Full Changelog**: https://github.com/fcstr/pythagoras/compare/v0.1.12...v0.1.13
+
 ## 0.1.12 (2026-12-16)
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
