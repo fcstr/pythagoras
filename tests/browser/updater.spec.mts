@@ -143,3 +143,54 @@ test("updates panel checks tags, saves policy, recovers from error, and reloads 
   await expect(page.getByText("Up to date")).toBeVisible();
   expect(failures).toEqual([]);
 });
+
+test("shows available-update toast with one-click Update outside Settings → Updates", async ({ page }) => {
+  let appliedTag: string | null = null;
+  let status: any = {
+    state: "idle",
+    mode: "git",
+    currentVersion: "v0.1.9",
+    latestVersion: "v0.1.10",
+    updateAvailable: true,
+    availableTags: ["v0.1.10", "v0.1.9"],
+    runnerConnected: true,
+    runnerVersion: "v0.1.9",
+    runnerOutdated: false,
+    liveUpdateSafe: true,
+    activeSessions: 1,
+    busySessions: 0,
+    lastCheckedAt: "2026-12-15T20:00:00Z",
+    lastError: null,
+    progress: [],
+    config: {
+      enabled: true,
+      autoApply: false,
+      intervalMinutes: 360,
+      includePrerelease: false,
+      repo: "fcstr/pythagoras",
+    },
+  };
+
+  await page.route("**/api/auth/status", (r) => r.fulfill({ json: { authRequired: false, authed: true } }));
+  await page.route("**/api/sessions", (r) => r.fulfill({ json: { sessions: [], executor: "host" } }));
+  await page.route("**/api/workspaces", (r) => r.fulfill({ json: { workspaces: [] } }));
+  await page.route("**/api/projects*", (r) =>
+    r.fulfill({ json: { root: "/workspaces", home: "/data/agent-home", agents: [], projects: [] } }),
+  );
+  await page.route("**/api/agents", (r) => r.fulfill({ json: { agents: [] } }));
+  await page.route("**/api/browser", (r) => r.fulfill({ json: { running: false, sessions: [], routines: [] } }));
+  await page.route("**/api/updater/status", (r) => r.fulfill({ json: status }));
+  await page.route("**/api/updater/apply", (r) => {
+    const body = r.request().postDataJSON();
+    appliedTag = body?.tag ?? null;
+    status = { ...status, state: "updating", progress: ["Starting git update to v0.1.10"] };
+    return r.fulfill({ json: status });
+  });
+
+  await page.goto("/");
+  const toast = page.getByRole("status");
+  await expect(toast.getByText("v0.1.10 available")).toBeVisible();
+  await toast.getByRole("button", { name: "Update", exact: true }).click();
+  await expect.poll(() => appliedTag).toBe("v0.1.10");
+  await expect(toast.getByText("Updating Pythagoras to v0.1.10…")).toBeVisible();
+});
