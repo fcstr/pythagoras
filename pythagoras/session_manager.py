@@ -511,6 +511,7 @@ class SessionManager:
             "askUserEnabled": session_kind == "task" and not session.get("parent_id"),
             "chatHistoryEnabled": session_kind in ("task", "agent"),
             "kanbanEnabled": session_kind in ("task", "agent", "routine"),
+            "docsEnabled": session_kind in ("task", "agent", "routine"),
             "provider": provider,
             "model": model,
             "thinkingLevel": session.get("thinking_level") or settings.get("thinkingLevel"),

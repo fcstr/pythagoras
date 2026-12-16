@@ -11,6 +11,7 @@ import { ExtensionDialog, type UiRequest } from "./components/ExtensionDialog";
 import { SessionsPage } from "./components/SessionsPage";
 import { ProjectsPage } from "./components/ProjectsPage";
 import { BoardsPage } from "./components/BoardsPage";
+import { DocsPage } from "./components/DocsPage";
 import { AgentPage } from "./components/AgentPage";
 import { RoutinesPage } from "./components/RoutinesPage";
 import { AuditPage } from "./components/AuditPanel";
@@ -69,6 +70,7 @@ export default function App() {
       <Route path="/sessions" element={<Shell view="sessions" />} />
       <Route path="/projects" element={<Shell view="projects" />} />
       <Route path="/boards" element={<Shell view="boards" />} />
+      <Route path="/docs" element={<Shell view="docs" />} />
       <Route path="/agent" element={<Shell view="agent" />} />
       <Route path="/routines" element={<Shell view="routines" />} />
       <Route path="/browser" element={<Shell view="browser" />} />
@@ -88,7 +90,7 @@ function Shell({
   view = "chat",
 }: {
   settings?: boolean;
-  view?: "chat" | "sessions" | "projects" | "boards" | "agent" | "routines" | "browser" | "audit";
+  view?: "chat" | "sessions" | "projects" | "boards" | "docs" | "agent" | "routines" | "browser" | "audit";
 }) {
   const { sessionId, tab } = useParams<{ sessionId?: string; tab?: string }>();
   const navigate = useNavigate();
@@ -441,6 +443,8 @@ function Shell({
               navigate(`/s/${id}`);
             }}
           />
+        ) : view === "docs" ? (
+          <DocsPage />
         ) : view === "agent" ? (
           <AgentPage
             onSelect={(id) => navigate(`/s/${id}`)}

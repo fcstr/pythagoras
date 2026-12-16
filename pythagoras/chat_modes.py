@@ -33,6 +33,11 @@ KNOWN_TOOLS: tuple[dict[str, str], ...] = (
     {"name": "kanban_update_card", "group": "Kanban", "description": "Edit a kanban card or add a progress note"},
     {"name": "kanban_move_card", "group": "Kanban", "description": "Move or reorder a kanban card"},
     {"name": "kanban_archive_card", "group": "Kanban", "description": "Archive a completed kanban card"},
+    {"name": "doc_list", "group": "Documents", "description": "List Markdown documents in this workspace"},
+    {"name": "doc_read", "group": "Documents", "description": "Read a document, its revision, and comment threads"},
+    {"name": "doc_create", "group": "Documents", "description": "Create a new Markdown document in documents/"},
+    {"name": "doc_edit", "group": "Documents", "description": "Apply quoted edits to a document at a specific revision"},
+    {"name": "doc_comment", "group": "Documents", "description": "Comment, reply, or resolve a thread on a document"},
 )
 
 KNOWN_TOOL_NAMES = frozenset(t["name"] for t in KNOWN_TOOLS)
