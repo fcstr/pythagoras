@@ -52,6 +52,14 @@ def _extract_messages(session_id: str) -> list[dict[str, Any]]:
             continue
         if r["type"] == "portal_prompt":
             text = (payload.get("message") or "").strip()
+            atts = payload.get("attachments")
+            if isinstance(atts, list) and atts:
+                att_notes = " ".join(
+                    f"[Attached {a.get('kind') or 'media'}: {a.get('relPath') or a.get('filename') or a.get('id')}]"
+                    for a in atts
+                    if isinstance(a, dict)
+                ).strip()
+                text = f"{text}\n{att_notes}".strip() if text else att_notes
             if text:
                 msgs.append({
                     "seq": r["seq"],

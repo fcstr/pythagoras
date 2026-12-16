@@ -658,12 +658,14 @@ class SessionManager:
     def _submit(self, session_id: str, message: str, options: dict) -> None:
         client = self._ensure_client(session_id)
 
+        attachments = options.get("attachments") if isinstance(options.get("attachments"), list) else []
+
         # A slash command is an instruction to the agent, not something said in
         # the conversation, so it should not appear as a chat message.
-        is_command = self._looks_like_command(client, message)
+        is_command = False if attachments else self._looks_like_command(client, message)
 
         # Portal builtins never reach the model — they act on the session itself.
-        m = re.match(r"^/([\w-]+)\s*(.*)$", message.strip())
+        m = re.match(r"^/([\w-]+)\s*(.*)$", message.strip()) if not attachments else None
         server_builtin = find_server_builtin(m.group(1)) if m else None
         if server_builtin:
             # Run in a thread: /compact is a model call and would hold the
@@ -681,28 +683,43 @@ class SessionManager:
             threading.Thread(target=run, daemon=True).start()
             return
 
+        pi_message = message
+        if attachments:
+            notes = "\n".join(
+                f"[Attached {a.get('kind') or 'media'}: {a.get('relPath') or a.get('filename') or a.get('id')}]"
+                for a in attachments
+            )
+            pi_message = f"{message}\n\n{notes}" if message.strip() else notes
+
         was_running = bool(options.get("_wasRunning"))
         prompt_row: Optional[dict] = None
         if not is_command:
             payload: dict[str, Any] = {"message": message}
             if options.get("voice"):
                 payload["voice"] = True
+            if attachments:
+                payload["attachments"] = attachments
             prompt_row = self._record(session_id, "portal_prompt", payload)
-        client.prompt(message, options)
+        client.prompt(pi_message, options)
         if not is_command and was_running and prompt_row and isinstance(prompt_row.get("seq"), int):
             deliver = options.get("streamingBehavior")
             if deliver not in ("steer", "followUp"):
                 deliver = "followUp"
             with self._lock:
                 q = self._queued.setdefault(session_id, [])
-                q.append({
+                entry: dict[str, Any] = {
                     "seq": prompt_row["seq"],
                     "message": message,
+                    "piMessage": pi_message,
                     "deliver": deliver,
                     "voice": bool(options.get("voice")),
-                })
-                snap = [dict(x) for x in q]
-            self._record(session_id, "portal_queue", {"queued": snap})
+                }
+                if attachments:
+                    entry["attachments"] = attachments
+                if options.get("images"):
+                    entry["images"] = options["images"]
+                q.append(entry)
+            self._emit_queue(session_id)
         # A slash command completes inside prompt() without ever starting an
         # agent turn, so no agent_settled arrives to clear the status.
         if client.is_idle():
@@ -713,7 +730,11 @@ class SessionManager:
 
     def queued_prompts(self, session_id: str) -> list[dict[str, Any]]:
         with self._lock:
-            return [dict(item) for item in self._queued.get(session_id, [])]
+            out: list[dict[str, Any]] = []
+            for item in self._queued.get(session_id, []):
+                pub = {k: v for k, v in item.items() if k not in ("images", "piMessage")}
+                out.append(pub)
+            return out
 
     def _emit_queue(self, session_id: str) -> None:
         self._record(session_id, "portal_queue", {"queued": self.queued_prompts(session_id)})
@@ -735,7 +756,7 @@ class SessionManager:
                 return
             kept: list[dict[str, Any]] = []
             for item in cur:
-                text = item["message"]
+                text = item.get("piMessage") or item["message"]
                 if text in pool:
                     pool.remove(text)
                     kept.append(item)
@@ -801,17 +822,24 @@ class SessionManager:
 
         if send_first is not None:
             self.abort(session_id)
-            self.prompt(
-                session_id,
-                send_first["message"],
-                {"voice": send_first["voice"]} if send_first.get("voice") else {},
-            )
+            send_opts: dict[str, Any] = {}
+            if send_first.get("voice"):
+                send_opts["voice"] = True
+            if send_first.get("attachments"):
+                send_opts["attachments"] = send_first["attachments"]
+            if send_first.get("images"):
+                send_opts["images"] = send_first["images"]
+            self.prompt(session_id, send_first["message"], send_opts)
 
         for item in to_requeue:
             deliver = "followUp" if send_first is not None else item["deliver"]
             opts: dict[str, Any] = {"streamingBehavior": deliver}
             if item.get("voice"):
                 opts["voice"] = True
+            if item.get("attachments"):
+                opts["attachments"] = item["attachments"]
+            if item.get("images"):
+                opts["images"] = item["images"]
             self.prompt(session_id, item["message"], opts)
 
         self._emit_queue(session_id)

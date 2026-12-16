@@ -1,4 +1,4 @@
-import type { PortalEvent } from "./api";
+import type { PortalEvent, PromptAttachment } from "./api";
 
 export interface ReplyStats {
   input?: number;
@@ -57,7 +57,14 @@ export function replyStats(payload: any, endedAt?: number): ReplyStats | undefin
 }
 
 export type Item =
-  | { kind: "user"; id: string; seq: number; text: string; audio?: boolean }
+  | {
+      kind: "user";
+      id: string;
+      seq: number;
+      text: string;
+      audio?: boolean;
+      attachments?: PromptAttachment[];
+    }
   | {
       kind: "assistant";
       id: string;
@@ -106,12 +113,19 @@ export function buildTranscript(events: PortalEvent[]): Item[] {
         const raw = String(p.message ?? "");
         const tagged = raw.startsWith("[Audio mode]\n");
         audioReply = p.voice === true || tagged;
+        const attachments: PromptAttachment[] | undefined = Array.isArray(p.attachments)
+          ? p.attachments.filter(
+              (a: any): a is PromptAttachment =>
+                Boolean(a && typeof a === "object" && typeof a.url === "string" && typeof a.id === "string")
+            )
+          : undefined;
         items.push({
           kind: "user",
           id: `u${ev.seq}`,
           seq: ev.seq,
           text: tagged ? raw.slice("[Audio mode]\n".length) : raw,
           audio: p.voice === true || tagged,
+          ...(attachments && attachments.length ? { attachments } : {}),
         });
         break;
       }
