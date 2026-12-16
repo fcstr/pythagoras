@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.12 (2026-12-16)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Other Changes
+* fix: wake updater poll loop immediately when update config changes by @fcstr in https://github.com/fcstr/pythagoras/pull/49
+
+
+**Full Changelog**: https://github.com/fcstr/pythagoras/compare/v0.1.11...v0.1.12
+
 ## 0.1.11 (2026-12-16)
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
