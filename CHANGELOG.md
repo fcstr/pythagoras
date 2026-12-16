@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.14 (2026-12-16)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Other Changes
+* feat: update Pythagoras logo to minimal Pi-Serpent monogram by @fcstr in https://github.com/fcstr/pythagoras/pull/55
+
+
+**Full Changelog**: https://github.com/fcstr/pythagoras/compare/v0.1.13...v0.1.14
+
 ## 0.1.13 (2026-12-16)
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
