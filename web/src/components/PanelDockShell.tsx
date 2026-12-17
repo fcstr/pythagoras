@@ -30,6 +30,8 @@ export interface DockablePanel {
   /** Optional extra button(s) rendered in the dock chrome (e.g. Fullscreen). */
   extraActions?: ReactNode;
   onClose: () => void;
+  closeLabel?: string;
+  closeDisabled?: boolean;
   content: ReactNode;
 }
 
@@ -124,9 +126,10 @@ function DockBar({
         type="button"
         onPointerDown={(e) => e.stopPropagation()}
         onClick={panel.onClose}
-        title={`Close ${panel.label}`}
-        aria-label={`Close ${panel.label}`}
-        className="rounded p-1 text-fg-faint transition hover:bg-fg/10 hover:text-fg"
+        disabled={panel.closeDisabled}
+        title={panel.closeLabel ?? `Close ${panel.label}`}
+        aria-label={panel.closeLabel ?? `Close ${panel.label}`}
+        className="rounded p-1 text-fg-faint transition hover:bg-fg/10 hover:text-fg disabled:pointer-events-none disabled:opacity-35"
       >
         <LuX className="h-3.5 w-3.5" />
       </button>
@@ -452,8 +455,9 @@ export function PanelDockShell({
             <button
               type="button"
               onClick={activeMobilePanel.onClose}
-              aria-label={`Close ${activeMobilePanel.label}`}
-              className="shrink-0 rounded-lg px-2 py-1 text-xs text-fg-muted hover:bg-fg/10 hover:text-fg"
+              disabled={activeMobilePanel.closeDisabled}
+              aria-label={activeMobilePanel.closeLabel ?? `Close ${activeMobilePanel.label}`}
+              className="shrink-0 rounded-lg px-2 py-1 text-xs text-fg-muted hover:bg-fg/10 hover:text-fg disabled:pointer-events-none disabled:opacity-35"
             >
               <LuX className="h-4 w-4" />
             </button>

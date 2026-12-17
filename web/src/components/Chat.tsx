@@ -1,6 +1,5 @@
 import { ActivityProgress } from './ActivityProgress';
-import { useWorkPanels } from "../use-work-panels";
-import { CanvasPanel } from "./CanvasPanel";
+import { CanvasPanelOverlay, CanvasPanelView, useSessionCanvases } from "./CanvasPanel";
 import { displaySpeechText } from "../voice";
 import { latestBrowserActivity, latestTerminalActivity } from "../voice-browser";
 import { VoiceControl } from "./VoiceControl";
@@ -240,6 +239,7 @@ export function Chat({
   pendingMediaRef.current = pendingMedia;
   const [voiceMode, setVoiceMode] = useState(false);
   const [canvasOpen, setCanvasOpen] = useState(false);
+  const canvasState = useSessionCanvases(session.id, canvasOpen, setCanvasOpen);
   const [voiceHost, setVoiceHost] = useState<HTMLDivElement | null>(null);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -415,7 +415,6 @@ export function Chat({
     () => subagentItems.filter((s) => s.status === "running" || s.status === "queued"),
     [subagentItems],
   );
-  useWorkPanels(!voiceMode && watching, !voiceMode && terminal, canvasOpen, panel => { if(panel === "browser") setWatching(false); else if(panel === "terminal") setTerminal(false); else setCanvasOpen(false); });
   const browserPane = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const settled = useRef(false);
@@ -932,9 +931,29 @@ export function Chat({
     });
   }
 
+  if (canvasOpen) {
+    openPanels.push({
+      id: "canvas",
+      label: "Canvases",
+      subtitle: canvasState.canvas?.title,
+      closeLabel: "Close canvas",
+      closeDisabled: canvasState.editing,
+      onClose: () => {
+        if (!canvasState.editing) setCanvasOpen(false);
+      },
+      content: <CanvasPanelView state={canvasState} docked />,
+    });
+  }
+
   return (
     <div className="session-workspace relative flex h-full min-h-0 flex-col">
-      <CanvasPanel showToggle={false} key={session.id} sessionId={session.id} open={canvasOpen} setOpen={setCanvasOpen}/>
+      {voiceMode && (
+        <CanvasPanelOverlay
+          state={canvasState}
+          open={canvasOpen}
+          setOpen={setCanvasOpen}
+        />
+      )}
       <div ref={setVoiceHost} className={voiceMode ? "flex min-h-0 flex-1 flex-col" : "hidden"} />
       <header className={voiceMode ? "hidden" : "border-b border-line px-4 py-3"}>
         <div className="mx-auto flex w-full max-w-3xl items-center gap-3">
