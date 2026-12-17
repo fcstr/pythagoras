@@ -4,6 +4,7 @@ import {
   LuCheck,
   LuChevronRight,
   LuCircleAlert,
+  LuCompass,
   LuDownload,
   LuExternalLink,
   LuFileJson,
@@ -39,6 +40,7 @@ import { ChannelsPanel } from "./ChannelsPanel";
 import { GuardSettings } from "./GuardSettings";
 import { LogsPanel } from "./LogsPanel";
 import { MediaSettingsPanel } from "./MediaSettingsPanel";
+import { SemanticSettingsPanel } from "./SemanticSettingsPanel";
 import { SkillsPanel } from "./SkillsPanel";
 import { McpPanel } from "./McpPanel";
 import { ModesPanel } from "./ModesPanel";
@@ -63,6 +65,7 @@ export type Tab =
   | "skills"
   | "mcp"
   | "media"
+  | "semantic"
   | "extensions"
   | "logs"
   | "updates"
@@ -143,6 +146,12 @@ const TABS: { id: Tab; label: string; icon: ReactNode; hint: string }[] = [
     label: "Media",
     icon: <LuImage />,
     hint: "Image & video generation and editing endpoints",
+  },
+  {
+    id: "semantic",
+    label: "Semantic",
+    icon: <LuCompass />,
+    hint: "Experimental vector-space context, AST graph, and semantic compaction",
   },
   { id: "extensions", label: "Extensions", icon: <LuBlocks />, hint: "Install and manage packages" },
   { id: "logs", label: "Logs", icon: <LuScrollText />, hint: "Live server logs and database backups" },
@@ -250,6 +259,7 @@ export function ConfigModal({
       {nav.kind === "tab" && nav.id === "skills" && <SkillsPanel onError={setError} />}
       {nav.kind === "tab" && nav.id === "mcp" && <McpPanel onError={setError} />}
       {nav.kind === "tab" && nav.id === "media" && <MediaSettingsPanel onError={setError} />}
+      {nav.kind === "tab" && nav.id === "semantic" && <SemanticSettingsPanel onError={setError} />}
       {nav.kind === "tab" && nav.id === "extensions" && (
         <ExtensionsPanel
           extensions={extensions}

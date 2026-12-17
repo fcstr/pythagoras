@@ -421,6 +421,7 @@ export function KanbanCardModal({
                         { id: "standard", name: "Standard" },
                         { id: "code", name: "Code" },
                         { id: "plan", name: "Plan (Read-Only)" },
+                        { id: "semantic", name: "Semantic (Experimental)" },
                       ]
                   ).map((m) => (
                     <option key={m.id} value={m.id}>

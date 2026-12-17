@@ -356,6 +356,64 @@ CREATE TABLE IF NOT EXISTS media_items (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_media_items_created ON media_items(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS semantic_files (
+  workspace TEXT NOT NULL,
+  file_path TEXT NOT NULL,
+  mtime REAL NOT NULL DEFAULT 0,
+  size_bytes INTEGER NOT NULL DEFAULT 0,
+  content_hash TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (workspace, file_path)
+);
+
+CREATE TABLE IF NOT EXISTS semantic_nodes (
+  id TEXT PRIMARY KEY,
+  workspace TEXT NOT NULL,
+  session_id TEXT,
+  kind TEXT NOT NULL,
+  name TEXT NOT NULL,
+  file_path TEXT NOT NULL,
+  start_line INTEGER NOT NULL DEFAULT 1,
+  end_line INTEGER NOT NULL DEFAULT 1,
+  signature TEXT NOT NULL DEFAULT '',
+  skeleton TEXT NOT NULL DEFAULT '',
+  content TEXT NOT NULL DEFAULT '',
+  tokens_est INTEGER NOT NULL DEFAULT 0,
+  content_hash TEXT NOT NULL DEFAULT '',
+  embed_provider TEXT NOT NULL DEFAULT 'local',
+  embed_dim INTEGER NOT NULL DEFAULT 0,
+  embedding BLOB NOT NULL,
+  mtime REAL NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_semantic_nodes_ws ON semantic_nodes(workspace, kind);
+CREATE INDEX IF NOT EXISTS idx_semantic_nodes_file ON semantic_nodes(workspace, file_path);
+CREATE INDEX IF NOT EXISTS idx_semantic_nodes_sess ON semantic_nodes(session_id, kind);
+
+CREATE TABLE IF NOT EXISTS semantic_edges (
+  workspace TEXT NOT NULL,
+  src_id TEXT NOT NULL,
+  dst_id TEXT NOT NULL,
+  relation TEXT NOT NULL,
+  weight REAL NOT NULL DEFAULT 1.0,
+  PRIMARY KEY (workspace, src_id, dst_id, relation)
+);
+CREATE INDEX IF NOT EXISTS idx_semantic_edges_src ON semantic_edges(workspace, src_id);
+CREATE INDEX IF NOT EXISTS idx_semantic_edges_dst ON semantic_edges(workspace, dst_id);
+
+CREATE TABLE IF NOT EXISTS semantic_compactions (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  workspace TEXT NOT NULL,
+  seq INTEGER NOT NULL DEFAULT 1,
+  summary_md TEXT NOT NULL,
+  working_set_json TEXT NOT NULL DEFAULT '[]',
+  turn_node_ids_json TEXT NOT NULL DEFAULT '[]',
+  tokens_before INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_semantic_compactions_sess ON semantic_compactions(session_id, seq DESC);
 """
 
 

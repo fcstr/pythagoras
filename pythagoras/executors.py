@@ -119,6 +119,13 @@ _MEDIA_TOOL_SET = frozenset({
     "show_image",
     "show_video",
 })
+_SEMANTIC_TOOL_SET = frozenset({
+    "semantic_map",
+    "semantic_search",
+    "semantic_navigate",
+    "semantic_expand",
+    "semantic_recall",
+})
 
 
 def agent_context_files(agent_home_dir: Optional[str], role: Optional[str] = None) -> list[str]:
@@ -277,6 +284,18 @@ def _pi_args(
                     for t in sorted(_MEDIA_TOOL_SET):
                         if t not in excluded_set:
                             enabled_modifiers.append(f"+{t}")
+            semantic_tools_on = bool(opts.get("semanticToolsEnabled"))
+            semantic_compact_on = bool(opts.get("semanticCompactEnabled"))
+            if semantic_tools_on or semantic_compact_on:
+                ext = os.path.join(_PI_EXTENSIONS_DIR, "semantic.mjs")
+                if os.path.isfile(ext):
+                    ext_args.extend(["-e", ext])
+                    if semantic_tools_on:
+                        for t in sorted(_SEMANTIC_TOOL_SET):
+                            if t not in excluded_set:
+                                enabled_modifiers.append(f"+{t}")
+                    elif "semantic_recall" not in excluded_set:
+                        enabled_modifiers.append("+semantic_recall")
             if enabled_modifiers:
                 args.extend(["--tools", ",".join(enabled_modifiers)])
             if excluded:
@@ -363,6 +382,14 @@ def _pi_env(opts: Optional[dict] = None) -> dict:
         else:
             env.pop("PYTHAGORAS_SANDBOX_WHO", None)
             env.pop("PYTHAGORAS_SANDBOX_PI_MODULE", None)
+        if opts.get("semanticToolsEnabled"):
+            env["PYTHAGORAS_SEMANTIC_TOOLS"] = "1"
+        else:
+            env.pop("PYTHAGORAS_SEMANTIC_TOOLS", None)
+        if opts.get("semanticCompactEnabled"):
+            env["PYTHAGORAS_SEMANTIC_COMPACT"] = "1"
+        else:
+            env.pop("PYTHAGORAS_SEMANTIC_COMPACT", None)
     return env
 
 

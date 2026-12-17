@@ -43,6 +43,11 @@ KNOWN_TOOLS: tuple[dict[str, str], ...] = (
     {"name": "generate_video", "group": "Media", "description": "Generate a video clip from a prompt or starting frame"},
     {"name": "show_image", "group": "Media", "description": "Display an existing workspace image inline in chat"},
     {"name": "show_video", "group": "Media", "description": "Display an existing workspace video inline in chat"},
+    {"name": "semantic_map", "group": "Semantic", "description": "Clustered vector map of workspace symbols and memory"},
+    {"name": "semantic_search", "group": "Semantic", "description": "Hybrid vector + symbol search returning compact Node IDs"},
+    {"name": "semantic_navigate", "group": "Semantic", "description": "Navigate by Node ID: near, bridge, steer (toward/away), or AST graph"},
+    {"name": "semantic_expand", "group": "Semantic", "description": "Progressive zoom (signature / skeleton / full) on exact Node IDs"},
+    {"name": "semantic_recall", "group": "Semantic", "description": "Recall semantically compacted conversation turns and symbol anchors"},
 )
 
 KNOWN_TOOL_NAMES = frozenset(t["name"] for t in KNOWN_TOOLS)
@@ -93,6 +98,38 @@ BUILTIN_MODES: tuple[dict[str, Any], ...] = (
         ),
         "toolsOff": ["write", "edit", "bash"],
         "toolsOn": [],
+        "provider": None,
+        "model": None,
+        "thinkingLevel": None,
+        "temperature": None,
+    },
+    {
+        "id": "semantic",
+        "name": "Semantic (Experimental)",
+        "builtin": True,
+        "description": "Vector-space & AST-graph exploration mode: raw read/grep/find/ls replaced by semantic tools + semantic compaction.",
+        "instructions": (
+            "# Chat Mode: Semantic (Experimental)\n\n"
+            "You are working in Semantic mode. Raw file reading and text grepping (`read`, `grep`, `find`, `ls`) are disabled; "
+            "explore the codebase and archived conversation memory through the Semantic Context Framework:\n"
+            "1. Start broad with `semantic_map` to see conceptual clusters and representative Node IDs (solves unknown-unknowns).\n"
+            "2. Enter a topic with `semantic_search` — it returns compact Node IDs, signatures, and graph edge counts.\n"
+            "3. Navigate purely by Node ID with `semantic_navigate`:\n"
+            "   - `mode='near'` for embedding neighbors,\n"
+            "   - `mode='bridge'` to find nodes sitting geometrically between two concepts,\n"
+            "   - `mode='steer'` (`toward=[...]`, `away=[...]`) for vector arithmetic without guessing keywords,\n"
+            "   - `mode='graph'` for exact structural edges (`imports`, `calls`, `contains`, `touched_in_turn`).\n"
+            "4. Zoom in progressively with `semantic_expand` (`signature` → `skeleton` → `full` with line numbers) before calling `edit` or `write`.\n"
+            "5. After conversation compaction, use `semantic_recall` or the Semantic Working Set Node IDs to pull back archived turns and symbol anchors on demand."
+        ),
+        "toolsOff": ["read", "grep", "find", "ls"],
+        "toolsOn": [
+            "semantic_map",
+            "semantic_search",
+            "semantic_navigate",
+            "semantic_expand",
+            "semantic_recall",
+        ],
         "provider": None,
         "model": None,
         "thinkingLevel": None,

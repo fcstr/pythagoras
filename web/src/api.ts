@@ -1155,6 +1155,43 @@ export const api = {
   deleteMedia: (id: string) =>
     json<{ ok: true }>(`/api/media/${encodeURIComponent(id)}`, { method: "DELETE" }),
 
+  // --- Experimental Semantic Context Framework ---
+
+  semanticConfig: () => json<SemanticConfig>("/api/semantic/config"),
+  saveSemanticConfig: (patch: Record<string, unknown>) =>
+    json<SemanticConfig>("/api/semantic/config", { method: "PUT", body: JSON.stringify(patch) }),
+  semanticStats: (workspace: string) =>
+    json<SemanticStats>(`/api/semantic/stats?workspace=${encodeURIComponent(workspace)}`),
+  semanticIndex: (workspace: string, force = false) =>
+    json<SemanticStats>("/api/semantic/index", {
+      method: "POST",
+      body: JSON.stringify({ workspace, force }),
+    }),
+  semanticMap: (workspace: string, clusters = 8) =>
+    json<SemanticMapResponse>("/api/semantic/map", {
+      method: "POST",
+      body: JSON.stringify({ workspace, clusters }),
+    }),
+  semanticSearch: (workspace: string, query: string, limit = 10) =>
+    json<{ query: string; totalIndexed: number; embedProvider: string; hits: SemanticHit[] }>(
+      "/api/semantic/search",
+      { method: "POST", body: JSON.stringify({ workspace, query, limit }) }
+    ),
+  semanticNavigate: (workspace: string, opts: Record<string, unknown>) =>
+    json<{ mode: string; hits?: SemanticHit[]; outgoing?: SemanticHit[]; incoming?: SemanticHit[] }>(
+      "/api/semantic/navigate",
+      { method: "POST", body: JSON.stringify({ workspace, ...opts }) }
+    ),
+  semanticExpand: (workspace: string, nodeIds: string[], level: "signature" | "skeleton" | "full" = "full") =>
+    json<{
+      level: string;
+      nodes: { id: string; kind: string; name: string; filePath: string; lines: [number, number]; text: string; tokensEst: number }[];
+      missing: string[];
+    }>("/api/semantic/expand", {
+      method: "POST",
+      body: JSON.stringify({ workspace, nodeIds, level }),
+    }),
+
   // --- Workspace Files panel ---
 
   filesList: (sessionId: string, path = "") =>
@@ -2290,6 +2327,60 @@ export interface MediaJob {
   finishedAt?: string;
   error: string | null;
   itemIds: string[];
+}
+
+export interface SemanticConfig {
+  embedBaseUrl: string;
+  hasEmbedApiKey: boolean;
+  embedModel: string;
+  timeoutSeconds: number;
+  localDim: number;
+  semanticCompactionAllModes: boolean;
+  autoIndexOnQuery: boolean;
+  activeProvider: string;
+}
+
+export interface SemanticStats {
+  workspace: string;
+  files: number;
+  nodes: number;
+  byKind: Record<string, number>;
+  edges: number;
+  memoryNodes: number;
+  embedProvider: string;
+  embedDim: number;
+  reindexedFiles?: number;
+  deletedFiles?: number;
+}
+
+export interface SemanticHit {
+  id: string;
+  kind: string;
+  name: string;
+  filePath: string;
+  lines: [number, number];
+  tokensEst: number;
+  score: number;
+  signature: string;
+  inEdges: number;
+  outEdges: number;
+  relation?: string;
+  simFrom?: number;
+  simTo?: number;
+}
+
+export interface SemanticMapResponse {
+  workspace: string;
+  stats: SemanticStats;
+  clusters: {
+    cluster: string;
+    label: string;
+    primaryDir: string;
+    nodeCount: number;
+    cohesion: number;
+    representatives: { id: string; kind: string; name: string; filePath: string; lines: [number, number]; signature: string }[];
+  }[];
+  memoryAnchors: { id: string; name: string; signature: string; tokensEst: number }[];
 }
 
 export interface SandboxState {
