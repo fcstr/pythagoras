@@ -55,6 +55,7 @@ export interface ToolInfo {
 
 export interface ToolSwitchItem extends ToolInfo {
   enabled: boolean;
+  optIn?: boolean;
   disabledByMode: boolean;
   overridden: boolean;
 }
@@ -65,6 +66,7 @@ export interface SessionToolsView {
   excluded: string[];
   toolsOff: string[];
   toolsOn: string[];
+  semanticCompactActive?: boolean;
   tools: ToolSwitchItem[];
 }
 
@@ -868,6 +870,7 @@ export const api = {
     description?: string;
     instructions?: string;
     toolsOff?: string[];
+    toolsOn?: string[];
     provider?: string | null;
     model?: string | null;
     thinkingLevel?: string | null;
@@ -880,6 +883,7 @@ export const api = {
       description?: string;
       instructions?: string;
       toolsOff?: string[];
+      toolsOn?: string[];
       provider?: string | null;
       model?: string | null;
       thinkingLevel?: string | null;
@@ -1160,37 +1164,78 @@ export const api = {
   semanticConfig: () => json<SemanticConfig>("/api/semantic/config"),
   saveSemanticConfig: (patch: Record<string, unknown>) =>
     json<SemanticConfig>("/api/semantic/config", { method: "PUT", body: JSON.stringify(patch) }),
-  semanticStats: (workspace: string) =>
-    json<SemanticStats>(`/api/semantic/stats?workspace=${encodeURIComponent(workspace)}`),
+  semanticTestEmbed: (override?: Record<string, unknown>) =>
+    json<SemanticTestEmbedResult>("/api/semantic/test-embed", {
+      method: "POST",
+      body: JSON.stringify(override ?? {}),
+    }),
+  semanticStats: (workspace: string, sessionId?: string) =>
+    json<SemanticStats>(
+      `/api/semantic/stats?workspace=${encodeURIComponent(workspace)}` +
+        (sessionId ? `&sessionId=${encodeURIComponent(sessionId)}` : "")
+    ),
   semanticIndex: (workspace: string, force = false) =>
     json<SemanticStats>("/api/semantic/index", {
       method: "POST",
       body: JSON.stringify({ workspace, force }),
     }),
-  semanticMap: (workspace: string, clusters = 8) =>
+  semanticMap: (workspace: string, clusters = 8, sessionId?: string) =>
     json<SemanticMapResponse>("/api/semantic/map", {
       method: "POST",
-      body: JSON.stringify({ workspace, clusters }),
+      body: JSON.stringify({ workspace, clusters, ...(sessionId ? { sessionId } : {}) }),
     }),
-  semanticSearch: (workspace: string, query: string, limit = 10) =>
+  semanticSearch: (
+    workspace: string,
+    query: string,
+    limit = 10,
+    opts?: { sessionId?: string; kind?: string; includeMemory?: boolean }
+  ) =>
     json<{ query: string; totalIndexed: number; embedProvider: string; hits: SemanticHit[] }>(
       "/api/semantic/search",
-      { method: "POST", body: JSON.stringify({ workspace, query, limit }) }
+      {
+        method: "POST",
+        body: JSON.stringify({ workspace, query, limit, ...(opts ?? {}) }),
+      }
     ),
   semanticNavigate: (workspace: string, opts: Record<string, unknown>) =>
-    json<{ mode: string; hits?: SemanticHit[]; outgoing?: SemanticHit[]; incoming?: SemanticHit[] }>(
-      "/api/semantic/navigate",
-      { method: "POST", body: JSON.stringify({ workspace, ...opts }) }
-    ),
-  semanticExpand: (workspace: string, nodeIds: string[], level: "signature" | "skeleton" | "full" = "full") =>
+    json<{
+      mode: string;
+      anchor?: SemanticHit;
+      from?: SemanticHit;
+      to?: SemanticHit;
+      toward?: string[];
+      away?: string[];
+      hits?: SemanticHit[];
+      outgoing?: SemanticHit[];
+      incoming?: SemanticHit[];
+    }>("/api/semantic/navigate", {
+      method: "POST",
+      body: JSON.stringify({ workspace, ...opts }),
+    }),
+  semanticExpand: (
+    workspace: string,
+    nodeIds: string[],
+    level: "signature" | "skeleton" | "full" = "full",
+    opts?: { sessionId?: string; startLine?: number; maxLines?: number }
+  ) =>
     json<{
       level: string;
-      nodes: { id: string; kind: string; name: string; filePath: string; lines: [number, number]; text: string; tokensEst: number }[];
+      nodes: SemanticExpandedNode[];
       missing: string[];
     }>("/api/semantic/expand", {
       method: "POST",
-      body: JSON.stringify({ workspace, nodeIds, level }),
+      body: JSON.stringify({ workspace, nodeIds, level, ...(opts ?? {}) }),
     }),
+  semanticRecall: (workspace: string, sessionId: string, query = "", limit = 12) =>
+    json<SemanticRecallResponse>("/api/semantic/recall", {
+      method: "POST",
+      body: JSON.stringify({ workspace, sessionId, query, limit }),
+    }),
+  semanticCompactions: (sessionId?: string) =>
+    json<{ compactions: SemanticCompactionRecord[] }>(
+      "/api/semantic/compactions" +
+        (sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : "")
+    ),
 
   // --- Workspace Files panel ---
 
@@ -2340,6 +2385,18 @@ export interface SemanticConfig {
   activeProvider: string;
 }
 
+export interface SemanticTestEmbedResult {
+  ok: boolean;
+  mode: "local" | "remote";
+  provider: string;
+  dim: number;
+  latencyMs: number;
+  endpoint?: string;
+  model?: string;
+  message?: string;
+  error?: string;
+}
+
 export interface SemanticStats {
   workspace: string;
   files: number;
@@ -2369,6 +2426,24 @@ export interface SemanticHit {
   simTo?: number;
 }
 
+export interface SemanticPoint {
+  id: string;
+  kind: string;
+  name: string;
+  filePath: string;
+  lines: [number, number];
+  signature: string;
+  cluster: string;
+  x: number;
+  y: number;
+}
+
+export interface SemanticGraphEdge {
+  src: string;
+  dst: string;
+  relation: string;
+}
+
 export interface SemanticMapResponse {
   workspace: string;
   stats: SemanticStats;
@@ -2378,9 +2453,58 @@ export interface SemanticMapResponse {
     primaryDir: string;
     nodeCount: number;
     cohesion: number;
+    cx?: number;
+    cy?: number;
     representatives: { id: string; kind: string; name: string; filePath: string; lines: [number, number]; signature: string }[];
   }[];
   memoryAnchors: { id: string; name: string; signature: string; tokensEst: number }[];
+  points?: SemanticPoint[];
+  graphEdges?: SemanticGraphEdge[];
+}
+
+export interface SemanticExpandedNode {
+  id: string;
+  kind: string;
+  name: string;
+  filePath: string;
+  lines: [number, number];
+  shownRange?: [number, number];
+  totalLines?: number;
+  hasMore?: boolean;
+  nextStartLine?: number;
+  level: string;
+  text: string;
+  tokensEst: number;
+}
+
+export interface SemanticCompactionRecord {
+  id: string;
+  session_id: string;
+  workspace: string;
+  seq: number;
+  summary_md: string;
+  working_set_json: string;
+  turn_node_ids_json: string;
+  workingSet?: { id: string; kind: string; name: string; filePath: string; lines: [number, number]; signature: string }[];
+  turnNodeIds?: string[];
+  tokens_before: number;
+  created_at: string;
+}
+
+export interface SemanticRecallResponse {
+  sessionId: string;
+  query: string;
+  compactions: { id: string; seq: number; tokens_before: number; created_at: string }[];
+  turns: {
+    id: string;
+    name: string;
+    compactionSeq: number;
+    score: number;
+    signature: string;
+    skeleton: string;
+    tokensEst: number;
+    linkedSymbols: { id: string; kind: string; name: string; filePath: string; lines: [number, number] }[];
+  }[];
 }
 
 export interface SandboxState {

@@ -52,6 +52,16 @@ KNOWN_TOOLS: tuple[dict[str, str], ...] = (
 
 KNOWN_TOOL_NAMES = frozenset(t["name"] for t in KNOWN_TOOLS)
 
+# Tools that are only loaded when explicitly enabled by a chat mode (toolsOn),
+# per-chat tools_on override, or global semantic compaction.
+OPT_IN_TOOL_NAMES = frozenset({
+    "semantic_map",
+    "semantic_search",
+    "semantic_navigate",
+    "semantic_expand",
+    "semantic_recall",
+})
+
 BUILTIN_MODES: tuple[dict[str, Any], ...] = (
     {
         "id": "standard",
@@ -351,12 +361,57 @@ def effective_excluded_tools(session: dict[str, Any]) -> list[str]:
     return sorted(excluded)
 
 
+def default_opt_in_tools_for_mode(
+    mode: Optional[dict[str, Any]],
+    *,
+    semantic_compaction_all_modes: bool = False,
+) -> set[str]:
+    """Return opt-in tools active by default for `mode`."""
+    m = mode or BUILTIN_MODES[0]
+    mode_on = set(m.get("toolsOn") or []) & OPT_IN_TOOL_NAMES
+    mode_off = set(m.get("toolsOff") or [])
+    defaults = set(mode_on)
+    if m.get("id") == "semantic" or semantic_compaction_all_modes:
+        defaults.add("semantic_recall")
+    return defaults - mode_off
+
+
+def enabled_opt_in_tools(
+    session: dict[str, Any],
+    *,
+    semantic_compaction_all_modes: Optional[bool] = None,
+) -> list[str]:
+    """Compute final sorted list of enabled opt-in tools (e.g. semantic_*) for `session`."""
+    if semantic_compaction_all_modes is None:
+        from .semantic import get_semantic_config
+
+        semantic_compaction_all_modes = bool(get_semantic_config().get("semanticCompactionAllModes"))
+    mode = get_mode(session.get("mode")) or BUILTIN_MODES[0]
+    defaults = default_opt_in_tools_for_mode(
+        mode,
+        semantic_compaction_all_modes=semantic_compaction_all_modes,
+    )
+    sess_off = set(parse_tool_list(session.get("tools_off")))
+    sess_on = set(parse_tool_list(session.get("tools_on"))) & OPT_IN_TOOL_NAMES
+    return sorted((defaults | sess_on) - sess_off)
+
+
 def session_tools_view(session: dict[str, Any]) -> dict[str, Any]:
+    from .semantic import get_semantic_config
+
+    compact_all = bool(get_semantic_config().get("semanticCompactionAllModes"))
     mode = get_mode(session.get("mode")) or BUILTIN_MODES[0]
     mode_off = set(mode.get("toolsOff") or [])
     sess_off = set(parse_tool_list(session.get("tools_off")))
     sess_on = set(parse_tool_list(session.get("tools_on")))
     excluded = set(effective_excluded_tools(session))
+    default_opt_in = default_opt_in_tools_for_mode(
+        mode,
+        semantic_compaction_all_modes=compact_all,
+    )
+    active_opt_in = set(
+        enabled_opt_in_tools(session, semantic_compaction_all_modes=compact_all)
+    )
 
     is_child = bool(session.get("parent_id"))
     tools = []
@@ -364,17 +419,30 @@ def session_tools_view(session: dict[str, Any]) -> dict[str, Any]:
         name = t["name"]
         if is_child and name in ("subagent", "subagents"):
             continue
-        tools.append({
-            **t,
-            "enabled": name not in excluded,
-            "disabledByMode": name in mode_off and name not in sess_on,
-            "overridden": name in sess_off or name in sess_on,
-        })
+        if name in OPT_IN_TOOL_NAMES:
+            is_enabled = name in active_opt_in
+            is_default = name in default_opt_in
+            tools.append({
+                **t,
+                "enabled": is_enabled,
+                "optIn": True,
+                "disabledByMode": (not is_default) and (not is_enabled),
+                "overridden": is_enabled != is_default,
+            })
+        else:
+            tools.append({
+                **t,
+                "enabled": name not in excluded,
+                "optIn": False,
+                "disabledByMode": name in mode_off and name not in sess_on,
+                "overridden": name in sess_off or name in sess_on,
+            })
     return {
         "mode": mode["id"],
         "modeName": mode["name"],
         "excluded": sorted(excluded),
         "toolsOff": sorted(sess_off),
         "toolsOn": sorted(sess_on),
+        "semanticCompactActive": mode["id"] == "semantic" or compact_all,
         "tools": tools,
     }

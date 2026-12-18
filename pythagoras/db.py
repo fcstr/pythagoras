@@ -402,6 +402,16 @@ CREATE TABLE IF NOT EXISTS semantic_edges (
 CREATE INDEX IF NOT EXISTS idx_semantic_edges_src ON semantic_edges(workspace, src_id);
 CREATE INDEX IF NOT EXISTS idx_semantic_edges_dst ON semantic_edges(workspace, dst_id);
 
+CREATE TABLE IF NOT EXISTS semantic_edge_hints (
+  workspace TEXT NOT NULL,
+  file_path TEXT NOT NULL,
+  src_id TEXT NOT NULL,
+  target TEXT NOT NULL,
+  relation TEXT NOT NULL,
+  PRIMARY KEY (workspace, file_path, src_id, target, relation)
+);
+CREATE INDEX IF NOT EXISTS idx_semantic_edge_hints_ws ON semantic_edge_hints(workspace, file_path);
+
 CREATE TABLE IF NOT EXISTS semantic_compactions (
   id TEXT PRIMARY KEY,
   session_id TEXT NOT NULL,

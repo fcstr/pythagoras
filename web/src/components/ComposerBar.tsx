@@ -192,7 +192,8 @@ export function ComposerBar({
   }, [sessionId, session.mode]);
 
   const activeMode = modes.find((m) => m.id === modeId);
-  const offCount = toolsView ? toolsView.tools.filter((t) => !t.enabled).length : 0;
+  const offCount = toolsView ? toolsView.tools.filter((t) => !t.enabled && !t.optIn).length : 0;
+  const optInOnCount = toolsView ? toolsView.tools.filter((t) => t.enabled && t.optIn).length : 0;
 
   const selectMode = async (id: string) => {
     setBusy(true);
@@ -538,12 +539,17 @@ export function ComposerBar({
               ? "bg-fg/10 text-fg"
               : offCount > 0
                 ? "bg-warn/12 text-warn hover:bg-warn/20"
-                : "text-fg-subtle hover:bg-fg/5 hover:text-fg-muted"
+                : optInOnCount > 0
+                  ? "bg-accent/12 text-accent hover:bg-accent/20"
+                  : "text-fg-subtle hover:bg-fg/5 hover:text-fg-muted"
           }`}
           title="Per-chat tool switches"
         >
           <LuWrench className="h-3 w-3 shrink-0" />
           {offCount > 0 && <span className="text-[10px] tabular-nums">{offCount} off</span>}
+          {offCount === 0 && optInOnCount > 0 && (
+            <span className="text-[10px] tabular-nums">+{optInOnCount}</span>
+          )}
         </button>
         {/* Only where there is a browser to grant. On a deployment without the
             optional service this is not a disabled control, it is nothing. */}
@@ -574,6 +580,7 @@ export function ComposerBar({
           <ContextPill
             sessionId={sessionId}
             cfg={cfg as PiConfig & { stats: NonNullable<PiConfig["stats"]> }}
+            semanticCompactActive={Boolean(toolsView?.semanticCompactActive)}
             onChanged={load}
           />
         )}
@@ -707,6 +714,11 @@ export function ComposerBar({
                   <div className="flex items-center gap-1.5">
                     <span className="font-mono text-xs text-fg">{t.name}</span>
                     <span className="text-[10px] text-fg-faint">{t.group}</span>
+                    {t.optIn && (
+                      <span className="rounded bg-accent/10 px-1 py-0.5 text-[9px] text-accent">
+                        opt-in
+                      </span>
+                    )}
                   </div>
                   <p className="truncate text-[10px] text-fg-subtle">{t.description}</p>
                 </div>

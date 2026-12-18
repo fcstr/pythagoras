@@ -14,12 +14,38 @@ export default function semanticExtension(pi) {
   const sessionId = process.env.PYTHAGORAS_SESSION_ID || "";
   const enableTools = process.env.PYTHAGORAS_SEMANTIC_TOOLS === "1";
   const enableCompact = process.env.PYTHAGORAS_SEMANTIC_COMPACT === "1";
+  const explicitToolList = (process.env.PYTHAGORAS_SEMANTIC_TOOL_LIST || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const explicitTools = explicitToolList.length ? new Set(explicitToolList) : null;
   const excluded = new Set(
     (process.env.PYTHAGORAS_EXCLUDE_TOOLS || "")
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean),
   );
+
+  function toolActive(name, allowViaCompact = false) {
+    if (excluded.has(name)) return false;
+    if (explicitTools) return explicitTools.has(name);
+    return enableTools || (allowViaCompact && enableCompact);
+  }
+
+  function serializeFileOps(raw) {
+    if (!raw || typeof raw !== "object") return {};
+    const out = {};
+    for (const key of ["read", "written", "edited", "readFiles", "modifiedFiles"]) {
+      const val = raw[key];
+      if (!val) continue;
+      if (Array.isArray(val)) {
+        out[key] = val.filter((x) => typeof x === "string");
+      } else if (val instanceof Set || (typeof val[Symbol.iterator] === "function" && typeof val !== "string")) {
+        out[key] = Array.from(val).filter((x) => typeof x === "string");
+      }
+    }
+    return out;
+  }
 
   if (!portalUrl || !token || !sessionId) return;
 
@@ -68,7 +94,7 @@ export default function semanticExtension(pi) {
           action: "compact",
           messages: msgs,
           previousSummary: prep.previousSummary || "",
-          fileOps: prep.fileOps || {},
+          fileOps: serializeFileOps(prep.fileOps),
           tokensBefore: prep.tokensBefore || 0,
           customInstructions: event.customInstructions || "",
         });
@@ -96,7 +122,7 @@ export default function semanticExtension(pi) {
   // -------------------------------------------------------------------------
   // Vector-Space & Structural-Graph Exploration Tools
   // -------------------------------------------------------------------------
-  if (enableTools && !excluded.has("semantic_map")) {
+  if (toolActive("semantic_map")) {
     pi.registerTool({
       name: "semantic_map",
       label: "Semantic map",
@@ -142,7 +168,7 @@ export default function semanticExtension(pi) {
     });
   }
 
-  if (enableTools && !excluded.has("semantic_search")) {
+  if (toolActive("semantic_search")) {
     pi.registerTool({
       name: "semantic_search",
       label: "Semantic search",
@@ -185,7 +211,7 @@ export default function semanticExtension(pi) {
     });
   }
 
-  if (enableTools && !excluded.has("semantic_navigate")) {
+  if (toolActive("semantic_navigate")) {
     pi.registerTool({
       name: "semantic_navigate",
       label: "Semantic navigate",
@@ -245,12 +271,12 @@ export default function semanticExtension(pi) {
     });
   }
 
-  if (enableTools && !excluded.has("semantic_expand")) {
+  if (toolActive("semantic_expand")) {
     pi.registerTool({
       name: "semantic_expand",
       label: "Semantic expand",
       description:
-        "Progressive zoom on specific Node IDs: 'signature' (headers only), 'skeleton' (docstrings + method outlines), or 'full' (exact AST-bounded source with L<n>: line numbers for precise edits).",
+        "Progressive zoom on specific Node IDs: 'signature' (headers only), 'skeleton' (docstrings + method outlines), or 'full' (exact verbatim source with L<n>: line numbers for precise edits; supports startLine pagination for large nodes).",
       promptSnippet: "Progressive zoom (signature / skeleton / full) on exact Node IDs",
       parameters: {
         type: "object",
@@ -265,7 +291,11 @@ export default function semanticExtension(pi) {
             enum: ["signature", "skeleton", "full"],
             description: "Zoom level (default 'full').",
           },
-          maxLines: { type: "integer", description: "Max lines per node at level='full' (default 160)." },
+          startLine: {
+            type: "integer",
+            description: "Optional 1-based file line offset to resume pagination inside a large node at level='full'.",
+          },
+          maxLines: { type: "integer", description: "Max lines per node at level='full' (default 160, max 600)." },
         },
         required: ["nodeIds"],
       },
@@ -275,12 +305,14 @@ export default function semanticExtension(pi) {
             action: "expand",
             nodeIds: params?.nodeIds || [],
             level: params?.level || "full",
+            startLine: params?.startLine,
             maxLines: params?.maxLines || 160,
           });
-          const blocks = (data.nodes || []).map(
-            (n) =>
-              `=== ${n.id} (${n.kind}) ${n.name} — ${n.filePath}:L${n.lines[0]}-${n.lines[1]} [${n.level}, ~${n.tokensEst} tok] ===\n${n.text}`,
-          );
+          const blocks = (data.nodes || []).map((n) => {
+            const range = Array.isArray(n.shownRange) ? n.shownRange : n.lines;
+            const more = n.hasMore && n.nextStartLine ? `, nextStartLine=${n.nextStartLine}` : "";
+            return `=== ${n.id} (${n.kind}) ${n.name} — ${n.filePath}:L${range[0]}-${range[1]} [${n.level}, ~${n.tokensEst} tok${more}] ===\n${n.text}`;
+          });
           if (data.missing && data.missing.length) {
             blocks.push(`Missing node IDs: ${data.missing.join(", ")}`);
           }
@@ -292,7 +324,7 @@ export default function semanticExtension(pi) {
     });
   }
 
-  if ((enableTools || enableCompact) && !excluded.has("semantic_recall")) {
+  if (toolActive("semantic_recall", true)) {
     pi.registerTool({
       name: "semantic_recall",
       label: "Semantic recall",

@@ -19,10 +19,12 @@ from collections import Counter, defaultdict
 import hashlib
 import json
 import math
+import operator
 import os
 import re
 import struct
 import threading
+import time
 from typing import Any, Optional
 import urllib.error
 import urllib.request
@@ -70,6 +72,16 @@ _SKIP_FILES = frozenset({
     "Cargo.lock",
     "poetry.lock",
     "uv.lock",
+    "auth.json",
+    "credentials.json",
+    "id_rsa",
+    "id_ed25519",
+    "id_ecdsa",
+    "id_dsa",
+})
+
+_SKIP_SENSITIVE_EXTS = frozenset({
+    ".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".crt", ".der", ".env",
 })
 
 _TEXT_EXTS = frozenset({
@@ -269,20 +281,28 @@ def _unpack_vec(blob: bytes) -> array:
 
 
 def _dot(a: Any, b: Any) -> float:
-    n = min(len(a), len(b))
-    total = 0.0
-    for i in range(n):
-        total += a[i] * b[i]
-    return total
+    if len(a) != len(b) or not a:
+        return 0.0
+    return float(sum(map(operator.mul, a, b)))
 
 
-def _call_remote_embeddings(texts: list[str], cfg: dict[str, Any]) -> Optional[list[list[float]]]:
+def _resolve_embed_endpoint(base: str) -> str:
+    b = base.strip().rstrip("/")
+    if b.endswith("/embeddings"):
+        return b
+    if b.endswith("/v1"):
+        return f"{b}/embeddings"
+    return f"{b}/v1/embeddings"
+
+
+def _call_remote_embeddings_checked(
+    texts: list[str],
+    cfg: dict[str, Any],
+) -> tuple[Optional[list[list[float]]], Optional[str]]:
     base = (cfg.get("embedBaseUrl") or "").strip().rstrip("/")
     if not base or not texts:
-        return None
-    endpoint = base if base.endswith("/embeddings") else (
-        f"{base}/embeddings" if base.endswith("/v1") else f"{base}/v1/embeddings"
-    )
+        return None, "No remote embeddings URL configured"
+    endpoint = _resolve_embed_endpoint(base)
     model = (cfg.get("embedModel") or "").strip() or "text-embedding-3-small"
     headers = {"Content-Type": "application/json"}
     key = (cfg.get("embedApiKey") or "").strip()
@@ -299,18 +319,101 @@ def _call_remote_embeddings(texts: list[str], cfg: dict[str, Any]) -> Optional[l
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 body = json.loads(resp.read().decode("utf-8", "replace"))
-        except Exception:
-            return None
+        except urllib.error.HTTPError as e:
+            detail = ""
+            try:
+                detail = e.read().decode("utf-8", "replace")[:240]
+            except Exception:
+                pass
+            return None, f"HTTP {e.code} {e.reason}" + (f": {detail}" if detail else "")
+        except Exception as e:
+            return None, f"{type(e).__name__}: {e}"
         items = body.get("data")
         if not isinstance(items, list) or len(items) != len(batch):
-            return None
+            return None, "Unexpected /v1/embeddings response shape (missing data array)"
         items_sorted = sorted(items, key=lambda x: int(x.get("index", 0)))
         for item in items_sorted:
             emb = item.get("embedding")
             if not isinstance(emb, list) or not emb:
-                return None
+                return None, "Embedding item missing numeric vector"
             out.append(_l2_normalize([float(x) for x in emb]))
-    return out
+    return out, None
+
+
+def _call_remote_embeddings(texts: list[str], cfg: dict[str, Any]) -> Optional[list[list[float]]]:
+    vecs, _err = _call_remote_embeddings_checked(texts, cfg)
+    return vecs
+
+
+def test_embed_connection(override: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Probe the configured (or candidate unsaved) embedding backend and return
+    exact dimensions, latency, and actionable errors without mutating settings."""
+    cfg = load_semantic_config_raw()
+    if isinstance(override, dict):
+        if "embedBaseUrl" in override:
+            url = str(override["embedBaseUrl"] or "").strip().rstrip("/")
+            if url and not (url.startswith("http://") or url.startswith("https://")):
+                raise SemanticError("embedBaseUrl must start with http:// or https://", 400)
+            cfg["embedBaseUrl"] = url
+        if "embedModel" in override:
+            cfg["embedModel"] = str(override["embedModel"] or "").strip()
+        if "embedApiKey" in override:
+            v = override["embedApiKey"]
+            if v is None:
+                cfg["embedApiKey"] = ""
+            elif str(v).strip():
+                cfg["embedApiKey"] = str(v).strip()
+        if "timeoutSeconds" in override and override["timeoutSeconds"] is not None:
+            try:
+                cfg["timeoutSeconds"] = max(3, min(120, int(override["timeoutSeconds"])))
+            except (TypeError, ValueError):
+                pass
+        if "localDim" in override and override["localDim"] is not None:
+            try:
+                cfg["localDim"] = max(64, min(1024, int(override["localDim"])))
+            except (TypeError, ValueError):
+                pass
+
+    t0 = time.monotonic()
+    base = (cfg.get("embedBaseUrl") or "").strip()
+    if not base:
+        dim = int(cfg.get("localDim") or DEFAULT_LOCAL_DIM)
+        vec = _local_embed("semantic vector space connectivity probe", dim=dim)
+        ms = round((time.monotonic() - t0) * 1000.0, 1)
+        return {
+            "ok": True,
+            "mode": "local",
+            "provider": f"local-{dim}d",
+            "dim": len(vec),
+            "latencyMs": ms,
+            "message": f"Built-in deterministic local vectorizer active ({len(vec)}d).",
+        }
+
+    endpoint = _resolve_embed_endpoint(base)
+    model = (cfg.get("embedModel") or "").strip() or "text-embedding-3-small"
+    vecs, err = _call_remote_embeddings_checked(["semantic vector space connectivity probe"], cfg)
+    ms = round((time.monotonic() - t0) * 1000.0, 1)
+    if vecs is None:
+        return {
+            "ok": False,
+            "mode": "remote",
+            "endpoint": endpoint,
+            "model": model,
+            "provider": f"remote:{model}",
+            "dim": 0,
+            "latencyMs": ms,
+            "error": err or "Failed to connect to embeddings endpoint",
+        }
+    return {
+        "ok": True,
+        "mode": "remote",
+        "endpoint": endpoint,
+        "model": model,
+        "provider": f"remote:{model}",
+        "dim": len(vecs[0]),
+        "latencyMs": ms,
+        "message": f"Connected to {endpoint} ({model}, {len(vecs[0])}d in {ms} ms).",
+    }
 
 
 def embed_texts(texts: list[str], cfg: Optional[dict[str, Any]] = None) -> tuple[str, list[list[float]]]:
@@ -330,9 +433,24 @@ def embed_texts(texts: list[str], cfg: Optional[dict[str, Any]] = None) -> tuple
 # Structural AST / Markdown / TS-JS Code Parsers (exact line spans + edges)
 # ---------------------------------------------------------------------------
 
-def _node_id(workspace: str, file_path: str, kind: str, name: str, start_line: int) -> str:
-    raw = f"{workspace}|{file_path}|{kind}|{name}|{start_line}".encode("utf-8")
+def _node_id(workspace: str, file_path: str, kind: str, name: str, occurrence: int = 0) -> str:
+    """Line-number-independent deterministic Node ID so edits shifting line
+    numbers never invalidate Semantic Working Sets, compaction anchors, or
+    cross-file graph edges."""
+    suffix = f"#{occurrence}" if occurrence > 0 else ""
+    raw = f"{workspace}|{file_path}|{kind}|{name}{suffix}".encode("utf-8")
     return "n-" + hashlib.sha256(raw).hexdigest()[:10]
+
+
+def _make_id_allocator(workspace: str, rel_path: str):
+    seen: Counter[tuple[str, str]] = Counter()
+
+    def alloc(kind: str, name: str) -> str:
+        occ = seen[(kind, name)]
+        seen[(kind, name)] += 1
+        return _node_id(workspace, rel_path, kind, name, occ)
+
+    return alloc
 
 
 def _est_tokens(text: str) -> int:
@@ -387,9 +505,29 @@ def _py_calls(node: ast.AST) -> set[str]:
     return calls
 
 
+def _py_decorators(node: ast.AST) -> list[str]:
+    decs = getattr(node, "decorator_list", None) or []
+    out: list[str] = []
+    for d in decs:
+        try:
+            out.append("@" + ast.unparse(d))
+        except Exception:
+            pass
+    return out
+
+
+def _py_start_line(node: ast.AST) -> int:
+    ln = int(getattr(node, "lineno", 1) or 1)
+    for d in getattr(node, "decorator_list", None) or []:
+        dln = getattr(d, "lineno", None)
+        if isinstance(dln, int) and dln < ln:
+            ln = dln
+    return ln
+
+
 def _parse_python(workspace: str, rel_path: str, text: str) -> tuple[list[dict[str, Any]], list[tuple[str, str, str]]]:
     """Parse Python via stdlib `ast` into module/class/function/method nodes +
-    raw structural edge hints `(src_id, target_symbol_or_module, relation)`."""
+    nested decorated handlers + raw structural edge hints."""
     lines = text.splitlines()
     n_lines = max(1, len(lines))
     try:
@@ -397,15 +535,45 @@ def _parse_python(workspace: str, rel_path: str, text: str) -> tuple[list[dict[s
     except SyntaxError:
         return _parse_generic_file(workspace, rel_path, text)
 
+    alloc = _make_id_allocator(workspace, rel_path)
     nodes: list[dict[str, Any]] = []
     edge_hints: list[tuple[str, str, str]] = []
 
     mod_doc = (ast.get_docstring(tree) or "").strip()
     mod_name = os.path.splitext(rel_path)[0].replace("/", ".")
-    mod_id = _node_id(workspace, rel_path, "module", mod_name, 1)
+    mod_id = alloc("module", mod_name)
 
     imports: list[str] = []
     top_sigs: list[str] = []
+
+    def _add_nested_decorated(parent_id: str, parent_name: str, body_stmts: list[ast.stmt]) -> None:
+        for child in body_stmts:
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) and getattr(child, "decorator_list", None):
+                decs = _py_decorators(child)
+                dec_prefix = " ".join(decs[:2])
+                csig = _py_signature(child)
+                full_sig = f"{dec_prefix} {csig}".strip() if dec_prefix else csig
+                cs = _py_start_line(child)
+                ce = int(getattr(child, "end_lineno", cs) or cs)
+                cdoc = (ast.get_docstring(child) or "").strip()
+                qname = f"{parent_name}.{child.name}"
+                cid = alloc("function", qname)
+                nodes.append({
+                    "id": cid,
+                    "kind": "function",
+                    "name": qname,
+                    "file_path": rel_path,
+                    "start_line": cs,
+                    "end_line": ce,
+                    "signature": full_sig[:240],
+                    "skeleton": (full_sig + (f"\n  {cdoc.splitlines()[0]}" if cdoc else "")),
+                    "content": _slice_lines(lines, cs, ce),
+                    "symbol_key": child.name,
+                })
+                edge_hints.append((parent_id, cid, "contains"))
+                for callee in _py_calls(child):
+                    if callee != child.name:
+                        edge_hints.append((cid, callee, "calls"))
 
     for stmt in tree.body:
         if isinstance(stmt, ast.Import):
@@ -422,24 +590,25 @@ def _parse_python(workspace: str, rel_path: str, text: str) -> tuple[list[dict[s
         elif isinstance(stmt, ast.ClassDef):
             sig = _py_signature(stmt)
             top_sigs.append(sig)
-            s_ln = getattr(stmt, "lineno", 1)
-            e_ln = getattr(stmt, "end_lineno", s_ln) or s_ln
+            s_ln = _py_start_line(stmt)
+            e_ln = int(getattr(stmt, "end_lineno", s_ln) or s_ln)
             cls_doc = (ast.get_docstring(stmt) or "").strip()
-            cls_id = _node_id(workspace, rel_path, "class", stmt.name, s_ln)
+            cls_id = alloc("class", stmt.name)
             method_sigs: list[str] = []
             for item in stmt.body:
                 if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     msig = _py_signature(item)
                     method_sigs.append("  " + msig)
-                    ms = getattr(item, "lineno", s_ln)
-                    me = getattr(item, "end_lineno", ms) or ms
+                    ms = _py_start_line(item)
+                    me = int(getattr(item, "end_lineno", ms) or ms)
                     mdoc = (ast.get_docstring(item) or "").strip()
                     mcontent = _slice_lines(lines, ms, me)
-                    mid = _node_id(workspace, rel_path, "method", f"{stmt.name}.{item.name}", ms)
+                    mname = f"{stmt.name}.{item.name}"
+                    mid = alloc("method", mname)
                     nodes.append({
                         "id": mid,
                         "kind": "method",
-                        "name": f"{stmt.name}.{item.name}",
+                        "name": mname,
                         "file_path": rel_path,
                         "start_line": ms,
                         "end_line": me,
@@ -471,12 +640,14 @@ def _parse_python(workspace: str, rel_path: str, text: str) -> tuple[list[dict[s
             })
             edge_hints.append((mod_id, cls_id, "contains"))
         elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            decs = _py_decorators(stmt)
             sig = _py_signature(stmt)
-            top_sigs.append(sig)
-            s_ln = getattr(stmt, "lineno", 1)
-            e_ln = getattr(stmt, "end_lineno", s_ln) or s_ln
+            full_sig = (f"{' '.join(decs[:2])} {sig}".strip()) if decs else sig
+            top_sigs.append(full_sig[:200])
+            s_ln = _py_start_line(stmt)
+            e_ln = int(getattr(stmt, "end_lineno", s_ln) or s_ln)
             fdoc = (ast.get_docstring(stmt) or "").strip()
-            fid = _node_id(workspace, rel_path, "function", stmt.name, s_ln)
+            fid = alloc("function", stmt.name)
             nodes.append({
                 "id": fid,
                 "kind": "function",
@@ -484,8 +655,8 @@ def _parse_python(workspace: str, rel_path: str, text: str) -> tuple[list[dict[s
                 "file_path": rel_path,
                 "start_line": s_ln,
                 "end_line": e_ln,
-                "signature": sig,
-                "skeleton": (sig + (f"\n  {fdoc.splitlines()[0]}" if fdoc else "")),
+                "signature": full_sig[:240],
+                "skeleton": (full_sig + (f"\n  {fdoc.splitlines()[0]}" if fdoc else "")),
                 "content": _slice_lines(lines, s_ln, e_ln),
                 "symbol_key": stmt.name,
             })
@@ -493,6 +664,7 @@ def _parse_python(workspace: str, rel_path: str, text: str) -> tuple[list[dict[s
             for callee in _py_calls(stmt):
                 if callee != stmt.name:
                     edge_hints.append((fid, callee, "calls"))
+            _add_nested_decorated(fid, stmt.name, stmt.body)
 
     mod_sig = f"module {rel_path}" + (f" — {mod_doc.splitlines()[0]}" if mod_doc else "")
     mod_skel_lines = [mod_sig]
@@ -510,7 +682,7 @@ def _parse_python(workspace: str, rel_path: str, text: str) -> tuple[list[dict[s
         "end_line": n_lines,
         "signature": mod_sig[:240],
         "skeleton": "\n".join(mod_skel_lines),
-        "content": text if len(text) <= 24000 else "\n".join(lines[:200]) + "\n# ... (use symbol nodes to inspect)",
+        "content": text if len(text) <= 24000 else "\n".join(lines[:200]) + "\n# ... (expand with startLine or symbol nodes)",
         "symbol_key": os.path.splitext(os.path.basename(rel_path))[0],
     })
     return nodes, edge_hints
@@ -518,8 +690,8 @@ def _parse_python(workspace: str, rel_path: str, text: str) -> tuple[list[dict[s
 
 _TS_DECL_RE = re.compile(
     r"^(?P<export>export\s+(?:default\s+)?)?"
-    r"(?:(?P<kind>async\s+function|function|class|interface|type)\s+(?P<name>[A-Za-z_$][A-Za-z0-9_$]*)"
-    r"|(?:const|let)\s+(?P<cname>[A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=]+)?=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][A-Za-z0-9_$]*)\s*=>)"
+    r"(?:(?P<kind>async\s+function|function|class|interface|type|enum)\s+(?P<name>[A-Za-z_$][A-Za-z0-9_$]*)"
+    r"|(?:const|let)\s+(?P<cname>[A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=]+)?=\s*(?:(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][A-Za-z0-9_$]*)\s*=>|(?:memo|forwardRef|createContext)\s*\(|\{))"
 )
 _TS_IMPORT_RE = re.compile(r"""^\s*import\s+.*?\s+from\s+['"]([^'"]+)['"]""")
 _CALL_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]{2,})\s*\(")
@@ -528,9 +700,31 @@ _CALL_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]{2,})\s*\(")
 def _find_brace_end(lines: list[str], start_idx: int) -> int:
     depth = 0
     seen_open = False
-    for i in range(start_idx, min(len(lines), start_idx + 400)):
+    for i in range(start_idx, min(len(lines), start_idx + 450)):
         line = lines[i]
-        for ch in line:
+        in_str: Optional[str] = None
+        escaped = False
+        j = 0
+        ln_len = len(line)
+        while j < ln_len:
+            ch = line[j]
+            if escaped:
+                escaped = False
+                j += 1
+                continue
+            if in_str:
+                if ch == "\\":
+                    escaped = True
+                elif ch == in_str:
+                    in_str = None
+                j += 1
+                continue
+            if ch == "/" and j + 1 < ln_len and line[j + 1] == "/":
+                break
+            if ch in ("'", '"', "`"):
+                in_str = ch
+                j += 1
+                continue
             if ch == "{":
                 depth += 1
                 seen_open = True
@@ -538,6 +732,7 @@ def _find_brace_end(lines: list[str], start_idx: int) -> int:
                 depth -= 1
                 if seen_open and depth <= 0:
                     return i + 1
+            j += 1
         if not seen_open and line.rstrip().endswith(";"):
             return i + 1
     return min(len(lines), start_idx + 12)
@@ -546,7 +741,8 @@ def _find_brace_end(lines: list[str], start_idx: int) -> int:
 def _parse_ts_js(workspace: str, rel_path: str, text: str) -> tuple[list[dict[str, Any]], list[tuple[str, str, str]]]:
     lines = text.splitlines()
     n_lines = max(1, len(lines))
-    mod_id = _node_id(workspace, rel_path, "module", rel_path, 1)
+    alloc = _make_id_allocator(workspace, rel_path)
+    mod_id = alloc("module", rel_path)
     nodes: list[dict[str, Any]] = []
     edge_hints: list[tuple[str, str, str]] = []
     imports: list[str] = []
@@ -569,14 +765,14 @@ def _parse_ts_js(workspace: str, rel_path: str, text: str) -> tuple[list[dict[st
         name = m.group("name") or m.group("cname") or ""
         if not name:
             continue
-        kind = "interface" if raw_kind in ("interface", "type") else (
+        kind = "interface" if raw_kind in ("interface", "type", "enum") else (
             "class" if raw_kind == "class" else "function"
         )
         start_line = idx + 1
         end_line = _find_brace_end(lines, idx)
         sig = line.strip()[:220]
         top_sigs.append(sig)
-        nid = _node_id(workspace, rel_path, kind, name, start_line)
+        nid = alloc(kind, name)
         body = _slice_lines(lines, start_line, end_line)
         skel_lines = [sig]
         if end_line - start_line > 1:
@@ -614,7 +810,7 @@ def _parse_ts_js(workspace: str, rel_path: str, text: str) -> tuple[list[dict[st
         "end_line": n_lines,
         "signature": mod_sig,
         "skeleton": "\n".join(mod_skel),
-        "content": text if len(text) <= 24000 else "\n".join(lines[:200]) + "\n// ... (expand symbol nodes)",
+        "content": text if len(text) <= 24000 else "\n".join(lines[:200]) + "\n// ... (expand with startLine or symbol nodes)",
         "symbol_key": os.path.splitext(os.path.basename(rel_path))[0],
     })
     return nodes, edge_hints
@@ -627,7 +823,8 @@ _MD_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
 def _parse_markdown(workspace: str, rel_path: str, text: str) -> tuple[list[dict[str, Any]], list[tuple[str, str, str]]]:
     lines = text.splitlines()
     n_lines = max(1, len(lines))
-    mod_id = _node_id(workspace, rel_path, "module", rel_path, 1)
+    alloc = _make_id_allocator(workspace, rel_path)
+    mod_id = alloc("module", rel_path)
     headings: list[tuple[int, int, str]] = []
     in_fence = False
     for i, line in enumerate(lines):
@@ -649,7 +846,7 @@ def _parse_markdown(workspace: str, rel_path: str, text: str) -> tuple[list[dict
         outline.append(f"{'  ' * (lvl - 1)}# {title} (L{s_ln}-L{e_ln})")
         body = _slice_lines(lines, s_ln, e_ln)
         preview = next((ln.strip() for ln in body.splitlines()[1:] if ln.strip()), "")
-        nid = _node_id(workspace, rel_path, "section", title, s_ln)
+        nid = alloc("section", title)
         nodes.append({
             "id": nid,
             "kind": "section",
@@ -687,7 +884,8 @@ def _parse_markdown(workspace: str, rel_path: str, text: str) -> tuple[list[dict
 def _parse_generic_file(workspace: str, rel_path: str, text: str) -> tuple[list[dict[str, Any]], list[tuple[str, str, str]]]:
     lines = text.splitlines()
     n_lines = max(1, len(lines))
-    mod_id = _node_id(workspace, rel_path, "module", rel_path, 1)
+    alloc = _make_id_allocator(workspace, rel_path)
+    mod_id = alloc("module", rel_path)
     first_nonempty = next((ln.strip() for ln in lines[:12] if ln.strip()), "")
     sig = f"file {rel_path} ({n_lines} lines)" + (f" — {first_nonempty[:120]}" if first_nonempty else "")
     skel = "\n".join(lines[:15])
@@ -734,9 +932,11 @@ def _iter_workspace_files(workspace: str) -> list[tuple[str, str, float, int]]:
             if d not in _SKIP_DIRS and not d.startswith(".")
         )
         for fname in sorted(files):
-            if fname in _SKIP_FILES:
+            if fname.startswith(".") or fname in _SKIP_FILES:
                 continue
             ext = os.path.splitext(fname)[1].lower()
+            if ext in _SKIP_SENSITIVE_EXTS:
+                continue
             if ext not in _TEXT_EXTS and fname not in ("Dockerfile", "Makefile"):
                 continue
             full = os.path.join(root, fname)
@@ -813,7 +1013,6 @@ def index_workspace(workspace: str, *, force: bool = False) -> dict[str, Any]:
 
         parsed_by_file: dict[str, tuple[float, int, str, list[dict[str, Any]], list[tuple[str, str, str]]]] = {}
         all_new_nodes: list[dict[str, Any]] = []
-        all_hints: list[tuple[str, str, str]] = []
 
         for rel, full, mtime, size in changed_files:
             try:
@@ -837,7 +1036,6 @@ def index_workspace(workspace: str, *, force: bool = False) -> dict[str, Any]:
             nodes, hints = parse_file_nodes(ws, rel, text)
             parsed_by_file[rel] = (mtime, size, fhash, nodes, hints)
             all_new_nodes.extend(nodes)
-            all_hints.extend(hints)
 
         actual_provider = expected_provider
         embeddings: list[list[float]] = []
@@ -845,89 +1043,170 @@ def index_workspace(workspace: str, *, force: bool = False) -> dict[str, Any]:
             embed_inputs = [_embed_text_for_node(n) for n in all_new_nodes]
             actual_provider, embeddings = embed_texts(embed_inputs, cfg)
 
+        # Re-embed memory_turn nodes whenever embedding provider/dim changed so
+        # code and conversation memory always share the exact same vector space.
+        mem_to_reembed: list[dict[str, Any]] = []
+        if full_rebuild:
+            with _db_lock:
+                mem_to_reembed = _rows(get_db().execute(
+                    "SELECT id, name, signature, skeleton, embed_provider, embed_dim "
+                    "FROM semantic_nodes WHERE workspace = ? AND session_id IS NOT NULL",
+                    (ws,),
+                ))
+            if not all_new_nodes and mem_to_reembed:
+                # Probe actual provider using memory nodes directly
+                mem_inputs = [f"{r['name']}\n{r['signature']}\n{r['skeleton']}" for r in mem_to_reembed]
+                actual_provider, mem_vecs = embed_texts(mem_inputs, cfg)
+            elif mem_to_reembed:
+                mem_inputs = [f"{r['name']}\n{r['signature']}\n{r['skeleton']}" for r in mem_to_reembed]
+                _, mem_vecs = embed_texts(mem_inputs, cfg)
+            else:
+                mem_vecs = []
+        else:
+            mem_vecs = []
+
         with _db_lock:
             db = get_db()
-            # Remove deleted or re-parsed files' old nodes & edges
-            stale_paths = list(deleted_paths | set(parsed_by_file.keys()))
-            for rel in stale_paths:
-                old_ids = [
-                    r["id"]
-                    for r in _rows(db.execute(
-                        "SELECT id FROM semantic_nodes WHERE workspace = ? AND file_path = ? AND session_id IS NULL",
-                        (ws, rel),
-                    ))
-                ]
-                for oid in old_ids:
-                    db.execute("DELETE FROM semantic_edges WHERE workspace = ? AND (src_id = ? OR dst_id = ?)", (ws, oid, oid))
-                db.execute(
-                    "DELETE FROM semantic_nodes WHERE workspace = ? AND file_path = ? AND session_id IS NULL",
-                    (ws, rel),
-                )
-                if rel in deleted_paths:
-                    db.execute("DELETE FROM semantic_files WHERE workspace = ? AND file_path = ?", (ws, rel))
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                # Remove deleted or re-parsed files' old code nodes & edge hints
+                # (preserve `touched_in_turn` conversation memory edges across edits!)
+                stale_paths = list(deleted_paths | set(parsed_by_file.keys()))
+                if stale_paths:
+                    db.executemany(
+                        "DELETE FROM semantic_nodes WHERE workspace = ? AND file_path = ? AND session_id IS NULL",
+                        [(ws, rel) for rel in stale_paths],
+                    )
+                    db.executemany(
+                        "DELETE FROM semantic_edge_hints WHERE workspace = ? AND file_path = ?",
+                        [(ws, rel) for rel in stale_paths],
+                    )
+                if deleted_paths:
+                    db.executemany(
+                        "DELETE FROM semantic_files WHERE workspace = ? AND file_path = ?",
+                        [(ws, rel) for rel in deleted_paths],
+                    )
 
-            # Insert new/updated nodes
-            emb_idx = 0
-            for rel, (mtime, size, fhash, nodes, _hints) in parsed_by_file.items():
-                db.execute(
-                    "INSERT INTO semantic_files (workspace, file_path, mtime, size_bytes, content_hash, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, datetime('now')) "
-                    "ON CONFLICT(workspace, file_path) DO UPDATE SET "
-                    "mtime = excluded.mtime, size_bytes = excluded.size_bytes, "
-                    "content_hash = excluded.content_hash, updated_at = datetime('now')",
-                    (ws, rel, mtime, size, fhash),
-                )
-                for n in nodes:
-                    vec = embeddings[emb_idx]
-                    emb_idx += 1
-                    db.execute(
-                        "INSERT OR REPLACE INTO semantic_nodes "
-                        "(id, workspace, session_id, kind, name, file_path, start_line, end_line, "
-                        "signature, skeleton, content, tokens_est, content_hash, embed_provider, embed_dim, embedding, mtime, updated_at) "
-                        "VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))",
-                        (
+                # Batch-insert updated file metadata, code nodes, and raw edge hints
+                file_rows = []
+                node_rows = []
+                hint_rows = []
+                emb_idx = 0
+                for rel, (mtime, size, fhash, nodes, hints) in parsed_by_file.items():
+                    file_rows.append((ws, rel, mtime, size, fhash))
+                    for n in nodes:
+                        vec = embeddings[emb_idx]
+                        emb_idx += 1
+                        node_rows.append((
                             n["id"], ws, n["kind"], n["name"], n["file_path"],
                             int(n["start_line"]), int(n["end_line"]),
                             n["signature"], n["skeleton"], n["content"],
                             _est_tokens(n["content"]), _content_hash(n["content"]),
                             actual_provider, len(vec), _pack_vec(vec), mtime,
-                        ),
+                        ))
+                    for src_id, target, rel_kind in hints:
+                        hint_rows.append((ws, rel, src_id, target, rel_kind))
+
+                if file_rows:
+                    db.executemany(
+                        "INSERT INTO semantic_files (workspace, file_path, mtime, size_bytes, content_hash, updated_at) "
+                        "VALUES (?, ?, ?, ?, ?, datetime('now')) "
+                        "ON CONFLICT(workspace, file_path) DO UPDATE SET "
+                        "mtime = excluded.mtime, size_bytes = excluded.size_bytes, "
+                        "content_hash = excluded.content_hash, updated_at = datetime('now')",
+                        file_rows,
+                    )
+                if node_rows:
+                    db.executemany(
+                        "INSERT OR REPLACE INTO semantic_nodes "
+                        "(id, workspace, session_id, kind, name, file_path, start_line, end_line, "
+                        "signature, skeleton, content, tokens_est, content_hash, embed_provider, embed_dim, embedding, mtime, updated_at) "
+                        "VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))",
+                        node_rows,
+                    )
+                if hint_rows:
+                    db.executemany(
+                        "INSERT OR IGNORE INTO semantic_edge_hints (workspace, file_path, src_id, target, relation) "
+                        "VALUES (?, ?, ?, ?, ?)",
+                        hint_rows,
                     )
 
-            # Resolve symbolic edge hints against all known workspace nodes
-            if all_hints:
-                sym_to_ids: dict[str, list[str]] = defaultdict(list)
-                known_ids: set[str] = set()
-                for row in _rows(db.execute(
-                    "SELECT id, name, file_path, kind FROM semantic_nodes WHERE workspace = ? AND session_id IS NULL",
-                    (ws,),
-                )):
-                    known_ids.add(row["id"])
-                    short = row["name"].split(".")[-1]
-                    sym_to_ids[short].append(row["id"])
-                    if row["kind"] == "module":
-                        stem = os.path.splitext(os.path.basename(row["file_path"]))[0]
-                        sym_to_ids[stem].append(row["id"])
-                        mod_dotted = os.path.splitext(row["file_path"])[0].replace("/", ".")
-                        sym_to_ids[mod_dotted].append(row["id"])
+                # Persist re-embedded memory_turn vectors when provider/dim changed
+                if mem_to_reembed and mem_vecs:
+                    db.executemany(
+                        "UPDATE semantic_nodes SET embed_provider = ?, embed_dim = ?, embedding = ?, updated_at = datetime('now') "
+                        "WHERE id = ?",
+                        [
+                            (actual_provider, len(mvec), _pack_vec(mvec), rec["id"])
+                            for rec, mvec in zip(mem_to_reembed, mem_vecs)
+                        ],
+                    )
 
-                for src_id, target, rel_kind in all_hints:
-                    if src_id not in known_ids:
-                        continue
-                    if target in known_ids:
-                        if target != src_id:
-                            db.execute(
-                                "INSERT OR IGNORE INTO semantic_edges (workspace, src_id, dst_id, relation, weight) VALUES (?, ?, ?, ?, 1.0)",
-                                (ws, src_id, target, rel_kind),
-                            )
-                    else:
-                        targets = sym_to_ids.get(target) or sym_to_ids.get(target.split(".")[-1]) or []
-                        for tid in targets[:4]:
-                            if tid != src_id:
-                                db.execute(
-                                    "INSERT OR IGNORE INTO semantic_edges (workspace, src_id, dst_id, relation, weight) VALUES (?, ?, ?, ?, 1.0)",
-                                    (ws, src_id, tid, rel_kind),
-                                )
+                # Rebuild structural edges from ALL workspace hints whenever any file changed/deleted
+                # so cross-file incoming edges into edited files are never lost!
+                if stale_paths:
+                    db.execute(
+                        "DELETE FROM semantic_edges WHERE workspace = ? AND relation != 'touched_in_turn'",
+                        (ws,),
+                    )
+                    sym_to_ids: dict[str, list[str]] = defaultdict(list)
+                    known_ids: set[str] = set()
+                    for row in _rows(db.execute(
+                        "SELECT id, name, file_path, kind FROM semantic_nodes WHERE workspace = ? AND session_id IS NULL",
+                        (ws,),
+                    )):
+                        known_ids.add(row["id"])
+                        short = row["name"].split(".")[-1]
+                        sym_to_ids[short].append(row["id"])
+                        if row["kind"] == "module":
+                            stem = os.path.splitext(os.path.basename(row["file_path"]))[0]
+                            sym_to_ids[stem].append(row["id"])
+                            mod_dotted = os.path.splitext(row["file_path"])[0].replace("/", ".")
+                            sym_to_ids[mod_dotted].append(row["id"])
+
+                    # Prune dangling touched_in_turn edges whose destination code node no longer exists
+                    dangling = [
+                        (ws, row["src_id"], row["dst_id"])
+                        for row in _rows(db.execute(
+                            "SELECT src_id, dst_id FROM semantic_edges WHERE workspace = ? AND relation = 'touched_in_turn'",
+                            (ws,),
+                        ))
+                        if row["dst_id"] not in known_ids
+                    ]
+                    if dangling:
+                        db.executemany(
+                            "DELETE FROM semantic_edges WHERE workspace = ? AND src_id = ? AND dst_id = ? AND relation = 'touched_in_turn'",
+                            dangling,
+                        )
+
+                    edge_rows: list[tuple[str, str, str, str]] = []
+                    stored_hints = _rows(db.execute(
+                        "SELECT src_id, target, relation FROM semantic_edge_hints WHERE workspace = ?",
+                        (ws,),
+                    ))
+                    for h in stored_hints:
+                        src_id = h["src_id"]
+                        target = h["target"]
+                        rel_kind = h["relation"]
+                        if src_id not in known_ids:
+                            continue
+                        if target in known_ids:
+                            if target != src_id:
+                                edge_rows.append((ws, src_id, target, rel_kind))
+                        else:
+                            targets = sym_to_ids.get(target) or sym_to_ids.get(target.split(".")[-1]) or []
+                            for tid in targets[:4]:
+                                if tid != src_id:
+                                    edge_rows.append((ws, src_id, tid, rel_kind))
+                    if edge_rows:
+                        db.executemany(
+                            "INSERT OR IGNORE INTO semantic_edges (workspace, src_id, dst_id, relation, weight) VALUES (?, ?, ?, ?, 1.0)",
+                            edge_rows,
+                        )
+                db.execute("COMMIT")
+            except Exception:
+                db.execute("ROLLBACK")
+                raise
 
         return workspace_stats(ws, reindexed_files=len(parsed_by_file), deleted_files=len(deleted_paths))
 
@@ -1060,6 +1339,94 @@ def _compact_hit(node: dict[str, Any], score: float, edges: tuple[int, int] = (0
     }
 
 
+def _dominant_vector_space(nodes: list[dict[str, Any]]) -> tuple[str, int]:
+    """Return the dominant (embed_provider, embed_dim) across code nodes (or all nodes)."""
+    code = [n for n in nodes if n.get("kind") != "memory_turn"]
+    pool = code or nodes
+    counts = Counter((str(n.get("embed_provider") or ""), int(n.get("embed_dim") or len(n["_vec"]))) for n in pool)
+    if not counts:
+        return "local", DEFAULT_LOCAL_DIM
+    return counts.most_common(1)[0][0]
+
+
+def _project_2d_pca(vectors: list[Any], *, max_fit: int = 320, iters: int = 14) -> list[tuple[float, float]]:
+    """Pure-stdlib deterministic 2D PCA projection via power iteration + deflation.
+    Returns coordinates normalized into [-1.0, 1.0]."""
+    n = len(vectors)
+    if n == 0:
+        return []
+    if n == 1:
+        return [(0.0, 0.0)]
+    if n == 2:
+        return [(-0.6, 0.0), (0.6, 0.0)]
+    dim = len(vectors[0])
+    if dim == 0:
+        return [(0.0, 0.0) for _ in range(n)]
+
+    # Deterministic stride subsample for covariance power-iteration fit
+    if n > max_fit:
+        step = n / float(max_fit)
+        fit_vecs = [vectors[int(i * step)] for i in range(max_fit)]
+    else:
+        fit_vecs = vectors
+
+    m = len(fit_vecs)
+    mean = [0.0] * dim
+    for v in fit_vecs:
+        for d in range(dim):
+            mean[d] += v[d]
+    inv_m = 1.0 / m
+    for d in range(dim):
+        mean[d] *= inv_m
+
+    centered = [[v[d] - mean[d] for d in range(dim)] for v in fit_vecs]
+
+    def _power_axis(seed_idx: int, ortho: Optional[list[float]] = None) -> list[float]:
+        # Deterministic seed vector
+        u = [math.sin((d + 1) * (seed_idx + 1.6180339887)) for d in range(dim)]
+        if ortho is not None:
+            proj = _dot(u, ortho)
+            u = [u[d] - proj * ortho[d] for d in range(dim)]
+        u = _l2_normalize(u)
+        for _ in range(iters):
+            w = [0.0] * dim
+            for row in centered:
+                sc = _dot(row, u)
+                if sc:
+                    for d in range(dim):
+                        w[d] += row[d] * sc
+            if ortho is not None:
+                proj = _dot(w, ortho)
+                for d in range(dim):
+                    w[d] -= proj * ortho[d]
+            norm_sq = sum(x * x for x in w)
+            if norm_sq <= 1e-12:
+                break
+            inv_n = 1.0 / math.sqrt(norm_sq)
+            u = [x * inv_n for x in w]
+        return u
+
+    u1 = _power_axis(1)
+    u2 = _power_axis(2, ortho=u1)
+
+    raw_xy: list[tuple[float, float]] = []
+    max_abs_x = 1e-9
+    max_abs_y = 1e-9
+    for v in vectors:
+        if len(v) != dim:
+            raw_xy.append((0.0, 0.0))
+            continue
+        x = _dot(v, u1) - _dot(mean, u1)
+        y = _dot(v, u2) - _dot(mean, u2)
+        if abs(x) > max_abs_x:
+            max_abs_x = abs(x)
+        if abs(y) > max_abs_y:
+            max_abs_y = abs(y)
+        raw_xy.append((x, y))
+
+    return [(round(x / max_abs_x, 4), round(y / max_abs_y, 4)) for x, y in raw_xy]
+
+
 def semantic_search(
     workspace: str,
     query: str,
@@ -1080,8 +1447,7 @@ def semantic_search(
         return {"query": q, "totalIndexed": 0, "hits": []}
 
     cfg = load_semantic_config_raw()
-    node_dim = int(nodes[0]["embed_dim"] or DEFAULT_LOCAL_DIM)
-    node_provider = str(nodes[0]["embed_provider"] or "")
+    node_provider, node_dim = _dominant_vector_space(nodes)
     if node_provider.startswith("remote:"):
         _, qvecs = embed_texts([q], cfg)
         qvec = qvecs[0] if len(qvecs[0]) == node_dim else _local_embed(q, dim=node_dim)
@@ -1105,7 +1471,7 @@ def semantic_search(
 
     scored: list[tuple[float, dict[str, Any]]] = []
     for n, tset in zip(nodes, node_tok_sets):
-        cos = max(0.0, _dot(qvec, n["_vec"]))
+        cos = max(0.0, _dot(qvec, n["_vec"])) if len(n["_vec"]) == len(qvec) else 0.0
         lex = 0.0
         if q_token_set:
             matched = 0.0
@@ -1140,17 +1506,46 @@ def semantic_map(
     session_id: Optional[str] = None,
     clusters: int = 8,
     include_memory: bool = True,
+    max_points: int = 360,
+    include_projection: bool = True,
 ) -> dict[str, Any]:
-    """Deterministic spherical k-means++ conceptual clustering of the workspace
-    and (optionally) archived conversation memory — solves unknown-unknowns."""
+    """Deterministic spherical k-means++ conceptual clustering + 2D PCA vector
+    space projection of the workspace and archived conversation memory."""
     ws = os.path.realpath(workspace)
     _maybe_auto_index(ws)
     nodes = _load_candidate_nodes(ws, session_id=session_id, include_memory=include_memory)
     if not nodes:
-        return {"workspace": ws, "totalNodes": 0, "clusters": [], "memoryAnchors": []}
+        return {
+            "workspace": ws,
+            "stats": workspace_stats(ws, session_id=session_id),
+            "clusters": [],
+            "memoryAnchors": [],
+            "points": [],
+            "graphEdges": [],
+        }
 
-    code_nodes = [n for n in nodes if n["kind"] != "memory_turn"]
+    _dom_prov, dom_dim = _dominant_vector_space(nodes)
+    code_nodes = [n for n in nodes if n["kind"] != "memory_turn" and len(n["_vec"]) == dom_dim]
     mem_nodes = [n for n in nodes if n["kind"] == "memory_turn"]
+    if not code_nodes:
+        code_nodes = [n for n in nodes if n["kind"] != "memory_turn"]
+    if not code_nodes:
+        return {
+            "workspace": ws,
+            "stats": workspace_stats(ws, session_id=session_id),
+            "clusters": [],
+            "memoryAnchors": [
+                {
+                    "id": m["id"],
+                    "name": m["name"],
+                    "signature": (m.get("signature") or "")[:180],
+                    "tokensEst": int(m["tokens_est"]),
+                }
+                for m in mem_nodes[:12]
+            ],
+            "points": [],
+            "graphEdges": [],
+        }
 
     # Prefer symbol/section nodes for cleaner conceptual regions; fall back to modules if few symbols
     cluster_pool = [n for n in code_nodes if n["kind"] != "module"]
@@ -1159,9 +1554,13 @@ def semantic_map(
 
     k = max(1, min(int(clusters or 8), len(cluster_pool), 16))
     dim = len(cluster_pool[0]["_vec"])
+    sorted_pool = [n for n in sorted(cluster_pool, key=lambda n: n["id"]) if len(n["_vec"]) == dim]
+    if not sorted_pool:
+        sorted_pool = sorted(cluster_pool, key=lambda n: n["id"])
+        dim = len(sorted_pool[0]["_vec"])
+    k = max(1, min(k, len(sorted_pool)))
 
     # Deterministic farthest-first seeding (k-means++ deterministic variant)
-    sorted_pool = sorted(cluster_pool, key=lambda n: n["id"])
     centers: list[list[float]] = [list(sorted_pool[0]["_vec"])]
     while len(centers) < k:
         best_idx = 0
@@ -1214,8 +1613,16 @@ def semantic_map(
                 global_terms[t] += 1
 
     cluster_out: list[dict[str, Any]] = []
-    for ci, members in sorted(grouped.items(), key=lambda kv: len(kv[1]), reverse=True):
+    node_cluster_label: dict[str, str] = {}
+    selected_for_plot: list[dict[str, Any]] = []
+    seen_plot_ids: set[str] = set()
+    budget = max(40, min(600, int(max_points or 360)))
+    ordered_groups = sorted(grouped.items(), key=lambda kv: len(kv[1]), reverse=True)
+    per_cluster_cap = max(8, budget // max(1, len(ordered_groups)))
+
+    for ci, members in ordered_groups:
         cvec = centers[ci]
+        cid_label = f"c-{ci + 1}"
         # Rank members closest to centroid
         members_scored = sorted(
             ((_dot(m["_vec"], cvec), m) for m in members),
@@ -1226,6 +1633,7 @@ def semantic_map(
         local_terms: Counter[str] = Counter()
         dirs: Counter[str] = Counter()
         for m in members:
+            node_cluster_label[m["id"]] = cid_label
             d = os.path.dirname(m["file_path"]) or "."
             dirs[d] += 1
             for t in set(_split_identifiers(f"{m['name']} {m['file_path']}")):
@@ -1250,13 +1658,71 @@ def semantic_map(
         ]
         cohesion = sum(s for s, _ in members_scored) / max(1, len(members_scored))
         cluster_out.append({
-            "cluster": f"c-{ci + 1}",
+            "cluster": cid_label,
             "label": " / ".join(top_terms) if top_terms else top_dir,
             "primaryDir": top_dir,
             "nodeCount": len(members),
             "cohesion": round(cohesion, 3),
             "representatives": reps,
         })
+        # Pick representative + spread members for 2D vector space visualization
+        for _, m in members_scored[:per_cluster_cap]:
+            if m["id"] not in seen_plot_ids and len(selected_for_plot) < budget:
+                seen_plot_ids.add(m["id"])
+                selected_for_plot.append(m)
+
+    # Also include compatible memory_turn nodes in the 2D projection
+    for m in mem_nodes[:30]:
+        if len(m["_vec"]) == dim and m["id"] not in seen_plot_ids:
+            seen_plot_ids.add(m["id"])
+            selected_for_plot.append(m)
+
+    points: list[dict[str, Any]] = []
+    graph_edges: list[dict[str, str]] = []
+    if include_projection:
+        coords = _project_2d_pca([n["_vec"] for n in selected_for_plot])
+        cluster_xy_acc: dict[str, list[tuple[float, float]]] = defaultdict(list)
+        for n, (x, y) in zip(selected_for_plot, coords):
+            cl = "memory" if n["kind"] == "memory_turn" else node_cluster_label.get(n["id"], "c-1")
+            if cl != "memory":
+                cluster_xy_acc[cl].append((x, y))
+            points.append({
+                "id": n["id"],
+                "kind": n["kind"],
+                "name": n["name"],
+                "filePath": n["file_path"],
+                "lines": [int(n["start_line"]), int(n["end_line"])],
+                "signature": (n.get("signature") or "")[:140],
+                "cluster": cl,
+                "x": x,
+                "y": y,
+            })
+
+        for c in cluster_out:
+            pts = cluster_xy_acc.get(c["cluster"])
+            if pts:
+                c["cx"] = round(sum(p[0] for p in pts) / len(pts), 4)
+                c["cy"] = round(sum(p[1] for p in pts) / len(pts), 4)
+            else:
+                c["cx"] = 0.0
+                c["cy"] = 0.0
+
+        # Fetch graph edges among projected points (capped for smooth SVG rendering)
+        if seen_plot_ids:
+            id_list = sorted(seen_plot_ids)
+            ph = ",".join("?" for _ in id_list)
+            with _db_lock:
+                erows = _rows(get_db().execute(
+                    f"SELECT src_id, dst_id, relation FROM semantic_edges "
+                    f"WHERE workspace = ? AND src_id IN ({ph}) AND dst_id IN ({ph}) "
+                    f"ORDER BY CASE relation WHEN 'touched_in_turn' THEN 0 WHEN 'calls' THEN 1 WHEN 'imports' THEN 2 ELSE 3 END "
+                    f"LIMIT 260",
+                    (ws, *id_list, *id_list),
+                ))
+            graph_edges = [
+                {"src": r["src_id"], "dst": r["dst_id"], "relation": r["relation"]}
+                for r in erows
+            ]
 
     memory_anchors = [
         {
@@ -1273,6 +1739,8 @@ def semantic_map(
         "stats": workspace_stats(ws, session_id=session_id),
         "clusters": cluster_out,
         "memoryAnchors": memory_anchors,
+        "points": points,
+        "graphEdges": graph_edges,
     }
 
 
@@ -1348,10 +1816,11 @@ def semantic_navigate(
             raise SemanticError(f'Node "{node_id}" not found in semantic index', 404)
         anchor = by_id[node_id]
         avec = anchor["_vec"]
+        adim = len(avec)
         scored = [
             (_dot(avec, n["_vec"]), n)
             for n in nodes
-            if n["id"] != node_id
+            if n["id"] != node_id and len(n["_vec"]) == adim
         ]
         scored.sort(key=lambda x: x[0], reverse=True)
         top = scored[:lim]
@@ -1370,12 +1839,17 @@ def semantic_navigate(
         a = by_id[node_id]
         b = by_id[target_id]
         va, vb = a["_vec"], b["_vec"]
-        mid = _l2_normalize([va[i] + vb[i] for i in range(min(len(va), len(vb)))])
+        if len(va) != len(vb) or not va:
+            raise SemanticError("Bridge nodes have mismatched embedding dimensions; rebuild the index", 409)
+        dim = len(va)
+        mid = _l2_normalize([va[i] + vb[i] for i in range(dim)])
         scored = []
         for n in nodes:
             if n["id"] in (node_id, target_id):
                 continue
             v = n["_vec"]
+            if len(v) != dim:
+                continue
             sa = max(0.0, _dot(v, va))
             sb = max(0.0, _dot(v, vb))
             if sa <= 0.0 or sb <= 0.0:
@@ -1403,10 +1877,11 @@ def semantic_navigate(
 
     # mode == "steer" (Rocchio vector arithmetic)
     pos_ids = [nid for nid in (toward or []) if nid in by_id]
-    neg_ids = [nid for nid in (away or []) if nid in by_id]
     if not pos_ids:
         raise SemanticError("steer requires at least one valid node ID in toward", 400)
     dim = len(by_id[pos_ids[0]]["_vec"])
+    pos_ids = [nid for nid in pos_ids if len(by_id[nid]["_vec"]) == dim]
+    neg_ids = [nid for nid in (away or []) if nid in by_id and len(by_id[nid]["_vec"]) == dim]
     qvec = [0.0] * dim
     for nid in pos_ids:
         v = by_id[nid]["_vec"]
@@ -1423,7 +1898,7 @@ def semantic_navigate(
     scored = [
         (_dot(qvec, n["_vec"]), n)
         for n in nodes
-        if n["id"] not in exclude
+        if n["id"] not in exclude and len(n["_vec"]) == dim
     ]
     scored.sort(key=lambda x: x[0], reverse=True)
     top = scored[:lim]
@@ -1436,6 +1911,15 @@ def semantic_navigate(
     }
 
 
+def _safe_workspace_file(ws_real: str, rel_path: str) -> Optional[str]:
+    if not rel_path or rel_path == "conversation":
+        return None
+    cand = os.path.realpath(os.path.join(ws_real, rel_path))
+    if cand == ws_real or not cand.startswith(ws_real + os.sep):
+        return None
+    return cand if os.path.isfile(cand) else None
+
+
 def semantic_expand(
     workspace: str,
     node_ids: list[str],
@@ -1443,11 +1927,12 @@ def semantic_expand(
     session_id: Optional[str] = None,
     level: str = "full",
     max_lines: int = 160,
+    start_line: Optional[int] = None,
 ) -> dict[str, Any]:
     """Progressive zoom on specific Node IDs:
     - `signature`: one-line header + line range
     - `skeleton`: docstring + outline / method signatures
-    - `full`: exact AST-bounded source code with `L<n>:` line numbers
+    - `full`: exact AST-bounded (or paginated live-disk) source code with `L<n>:` line numbers
     """
     lvl = (level or "full").strip().lower()
     if lvl not in ("signature", "skeleton", "full"):
@@ -1469,6 +1954,7 @@ def semantic_expand(
         ))
     by_id = {r["id"]: r for r in rows}
     cap = max(20, min(600, int(max_lines or 160)))
+    req_start = int(start_line) if start_line is not None and int(start_line) > 0 else None
     expanded: list[dict[str, Any]] = []
     missing: list[str] = []
 
@@ -1477,31 +1963,74 @@ def semantic_expand(
         if not row:
             missing.append(nid)
             continue
-        start_ln = int(row["start_line"])
+        node_start = int(row["start_line"])
+        node_end = int(row["end_line"])
+        total_lines = max(1, node_end - node_start + 1)
+        shown_start = node_start
+        shown_end = node_end
+        has_more = False
+        next_start: Optional[int] = None
+
         if lvl == "signature":
             body = row["signature"]
         elif lvl == "skeleton":
             body = row["skeleton"] or row["signature"]
         else:
-            raw_lines = (row["content"] or "").splitlines()
-            truncated = len(raw_lines) > cap
-            shown = raw_lines[:cap]
             if row["kind"] == "memory_turn":
+                raw_lines = (row["content"] or "").splitlines()
+                total_lines = len(raw_lines)
+                offset_idx = max(0, (req_start - 1) if req_start else 0)
+                shown = raw_lines[offset_idx : offset_idx + cap]
+                shown_start = offset_idx + 1
+                shown_end = offset_idx + len(shown)
+                has_more = (offset_idx + len(shown)) < len(raw_lines)
+                next_start = (shown_end + 1) if has_more else None
                 body = "\n".join(shown)
+                if has_more:
+                    body += f"\n... ({len(raw_lines) - (offset_idx + len(shown))} more lines; pass startLine={next_start})"
             else:
-                body = "\n".join(f"L{start_ln + idx}: {ln}" for idx, ln in enumerate(shown))
-            if truncated:
-                body += f"\n... ({len(raw_lines) - cap} more lines truncated)"
-        expanded.append({
+                disk_path = _safe_workspace_file(ws, row["file_path"])
+                source_lines: Optional[list[str]] = None
+                if disk_path:
+                    try:
+                        with open(disk_path, "r", encoding="utf-8", errors="replace") as fh:
+                            file_lines = fh.read().splitlines()
+                        s_idx = max(0, node_start - 1)
+                        e_idx = min(len(file_lines), max(node_start, node_end))
+                        source_lines = file_lines[s_idx:e_idx]
+                    except OSError:
+                        source_lines = None
+                if source_lines is None:
+                    source_lines = (row["content"] or "").splitlines()
+                total_lines = len(source_lines)
+                eff_start = max(node_start, req_start) if req_start else node_start
+                rel_offset = max(0, eff_start - node_start)
+                shown = source_lines[rel_offset : rel_offset + cap]
+                shown_start = node_start + rel_offset
+                shown_end = shown_start + max(0, len(shown) - 1)
+                remaining = len(source_lines) - (rel_offset + len(shown))
+                has_more = remaining > 0
+                next_start = (shown_end + 1) if has_more else None
+                body = "\n".join(f"L{shown_start + idx}: {ln}" for idx, ln in enumerate(shown))
+                if has_more:
+                    body += f"\n... ({remaining} more lines; pass startLine={next_start})"
+
+        entry: dict[str, Any] = {
             "id": row["id"],
             "kind": row["kind"],
             "name": row["name"],
             "filePath": row["file_path"],
-            "lines": [start_ln, int(row["end_line"])],
+            "lines": [node_start, node_end],
+            "shownRange": [shown_start, shown_end],
+            "totalLines": total_lines,
+            "hasMore": has_more,
             "level": lvl,
             "tokensEst": _est_tokens(body),
             "text": body,
-        })
+        }
+        if next_start is not None:
+            entry["nextStartLine"] = next_start
+        expanded.append(entry)
 
     return {"level": lvl, "nodes": expanded, "missing": missing}
 
@@ -1510,7 +2039,7 @@ def semantic_expand(
 # Semantic Conversation Compaction & Memory Recall
 # ---------------------------------------------------------------------------
 
-_NODE_ID_RE = re.compile(r"\bn-[0-9a-f]{10}\b")
+_NODE_ID_RE = re.compile(r"\b[nm]-[0-9a-f]{10}\b")
 _FILE_PATH_RE = re.compile(r"\b(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,8}\b")
 
 
@@ -1536,6 +2065,54 @@ def _extract_turn_text(msg: dict[str, Any]) -> str:
                 parts.append(f"[call {name}({arg_s})]")
         return "\n".join(p for p in parts if p)
     return ""
+
+
+def _extract_untruncated_anchors(msg: dict[str, Any], ws: str) -> tuple[list[str], list[str]]:
+    """Extract all node IDs and file paths from a message BEFORE any truncation,
+    including structured `toolCall.arguments` fields."""
+    raw_chunks: list[str] = []
+    explicit_paths: list[str] = []
+    explicit_ids: list[str] = []
+    content = msg.get("content")
+    if isinstance(content, str):
+        raw_chunks.append(content)
+    elif isinstance(content, list):
+        for blk in content:
+            if not isinstance(blk, dict):
+                continue
+            btype = blk.get("type")
+            if btype == "text" and isinstance(blk.get("text"), str):
+                raw_chunks.append(blk["text"])
+            elif btype == "toolCall":
+                args = blk.get("arguments")
+                if isinstance(args, dict):
+                    for pk in ("path", "file_path", "filePath"):
+                        pv = args.get(pk)
+                        if isinstance(pv, str) and pv.strip():
+                            rel = (
+                                os.path.relpath(os.path.realpath(pv), ws).replace(os.sep, "/")
+                                if os.path.isabs(pv)
+                                else pv.strip().lstrip("./")
+                            )
+                            explicit_paths.append(rel)
+                    for ik in ("nodeId", "targetId"):
+                        iv = args.get(ik)
+                        if isinstance(iv, str) and _NODE_ID_RE.fullmatch(iv.strip()):
+                            explicit_ids.append(iv.strip())
+                    for lk in ("nodeIds", "toward", "away"):
+                        lv = args.get(lk)
+                        if isinstance(lv, list):
+                            for item in lv:
+                                if isinstance(item, str) and _NODE_ID_RE.fullmatch(item.strip()):
+                                    explicit_ids.append(item.strip())
+                    try:
+                        raw_chunks.append(json.dumps(args, ensure_ascii=False))
+                    except Exception:
+                        pass
+    blob = "\n".join(raw_chunks)
+    found_ids = list(dict.fromkeys(explicit_ids + _NODE_ID_RE.findall(blob)))
+    found_paths = list(dict.fromkeys(explicit_paths + [p.lstrip("./") for p in _FILE_PATH_RE.findall(blob)]))
+    return found_ids, found_paths
 
 
 def semantic_compact_conversation(
@@ -1615,8 +2192,13 @@ def semantic_compact_conversation(
         asst_texts: list[str] = []
         tool_notes: list[str] = []
         raw_blob_parts: list[str] = []
+        untruncated_ids: list[str] = []
+        untruncated_paths: list[str] = []
         for m in grp:
             role = str(m.get("role") or "")
+            ids_m, paths_m = _extract_untruncated_anchors(m, ws)
+            untruncated_ids.extend(ids_m)
+            untruncated_paths.extend(paths_m)
             txt = _extract_turn_text(m)
             if not txt:
                 continue
@@ -1633,12 +2215,12 @@ def semantic_compact_conversation(
         if not full_text.strip():
             continue
 
-        # Discover exact Node IDs & file paths touched in this turn group
+        # Discover exact Node IDs & file paths touched in this turn group (untruncated!)
         touched_ids: list[str] = []
-        for nid in _NODE_ID_RE.findall(full_text):
+        for nid in untruncated_ids:
             if nid in existing_ws_nodes and nid not in touched_ids:
                 touched_ids.append(nid)
-        for fp in _FILE_PATH_RE.findall(full_text):
+        for fp in untruncated_paths:
             norm_fp = fp.lstrip("./")
             all_touched_paths.add(norm_fp)
             mid = mod_by_path.get(norm_fp)
@@ -1683,24 +2265,37 @@ def semantic_compact_conversation(
         provider, vecs = embed_texts(embed_inputs, cfg)
         with _db_lock:
             db = get_db()
-            for rec, vec in zip(turn_records, vecs):
-                db.execute(
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                db.executemany(
                     "INSERT OR REPLACE INTO semantic_nodes "
                     "(id, workspace, session_id, kind, name, file_path, start_line, end_line, "
                     "signature, skeleton, content, tokens_est, content_hash, embed_provider, embed_dim, embedding, mtime, updated_at) "
                     "VALUES (?, ?, ?, 'memory_turn', ?, 'conversation', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, datetime('now'))",
-                    (
-                        rec["id"], ws, session_id, rec["name"], comp_seq, comp_seq,
-                        rec["signature"][:240], rec["skeleton"], rec["content"],
-                        _est_tokens(rec["content"]), _content_hash(rec["content"]),
-                        provider, len(vec), _pack_vec(vec),
-                    ),
+                    [
+                        (
+                            rec["id"], ws, session_id, rec["name"], comp_seq, comp_seq,
+                            rec["signature"][:240], rec["skeleton"], rec["content"],
+                            _est_tokens(rec["content"]), _content_hash(rec["content"]),
+                            provider, len(vec), _pack_vec(vec),
+                        )
+                        for rec, vec in zip(turn_records, vecs)
+                    ],
                 )
-                for tid in rec["touched_ids"]:
-                    db.execute(
+                touched_edge_rows = [
+                    (ws, rec["id"], tid)
+                    for rec in turn_records
+                    for tid in rec["touched_ids"]
+                ]
+                if touched_edge_rows:
+                    db.executemany(
                         "INSERT OR IGNORE INTO semantic_edges (workspace, src_id, dst_id, relation, weight) VALUES (?, ?, ?, 'touched_in_turn', 1.0)",
-                        (ws, rec["id"], tid),
+                        touched_edge_rows,
                     )
+                db.execute("COMMIT")
+            except Exception:
+                db.execute("ROLLBACK")
+                raise
 
     # Build the Semantic Working Set (exact Node IDs + signatures, NOT full file dumps!)
     working_set = []
@@ -1796,14 +2391,17 @@ def semantic_recall(
     q = (query or "").strip()
     if q:
         cfg = load_semantic_config_raw()
-        dim = int(rows[0]["embed_dim"] or DEFAULT_LOCAL_DIM)
-        prov = str(rows[0]["embed_provider"] or "")
+        prov, dim = _dominant_vector_space(rows)
         if prov.startswith("remote:"):
             _, qvecs = embed_texts([q], cfg)
             qvec = qvecs[0] if len(qvecs[0]) == dim else _local_embed(q, dim=dim)
         else:
             qvec = _local_embed(q, dim=dim)
-        scored = sorted(((_dot(qvec, r["_vec"]), r) for r in rows), key=lambda x: x[0], reverse=True)
+        scored = sorted(
+            ((_dot(qvec, r["_vec"]) if len(r["_vec"]) == len(qvec) else 0.0, r) for r in rows),
+            key=lambda x: x[0],
+            reverse=True,
+        )
         picked = scored[:lim]
     else:
         picked = [(1.0, r) for r in rows[:lim]]

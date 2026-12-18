@@ -43,11 +43,14 @@ function Donut({ pct, color }: { pct: number; color: string }) {
 export function ContextPill({
   sessionId,
   cfg,
+  semanticCompactActive = false,
   onChanged,
 }: {
   sessionId: string;
   /** Only rendered once pi is live, so the stats are known to be there. */
   cfg: PiConfig & { stats: NonNullable<PiConfig["stats"]> };
+  /** True when Semantic Compaction hook will intercept compaction for this session. */
+  semanticCompactActive?: boolean;
   /** Stats move after compaction and after toggling auto-compaction. */
   onChanged: () => Promise<void> | void;
 }) {
@@ -219,8 +222,19 @@ export function ContextPill({
             className="mt-1 flex w-full items-center gap-2 rounded-lg px-1 py-1.5 text-left hover:bg-raised disabled:opacity-50"
           >
             <div className="min-w-0 flex-1">
-              <p className="text-sm text-fg">Compact now</p>
-              <p className="text-[11px] text-fg-subtle">Summarise the conversation so far</p>
+              <p className="flex items-center gap-1.5 text-sm text-fg">
+                <span>Compact now</span>
+                {semanticCompactActive && (
+                  <span className="rounded bg-accent/15 px-1.5 py-0.5 text-[10px] font-medium text-accent">
+                    Semantic
+                  </span>
+                )}
+              </p>
+              <p className="text-[11px] text-fg-subtle">
+                {semanticCompactActive
+                  ? "Archive turns into vector space + build Semantic Working Set"
+                  : "Summarise the conversation so far"}
+              </p>
             </div>
             {busy === "compact" ? (
               <LuRefreshCw className="h-4 w-4 shrink-0 animate-spin text-fg-muted" />

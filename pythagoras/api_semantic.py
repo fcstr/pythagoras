@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import hmac
+import json
 import os
 from typing import Any
 
@@ -27,6 +28,7 @@ from .semantic import (
     semantic_navigate,
     semantic_recall,
     semantic_search,
+    test_embed_connection,
     workspace_stats,
 )
 
@@ -88,6 +90,7 @@ def internal_semantic_routes(app: App) -> None:
                     session_id=session_id,
                     clusters=int(body.get("clusters") or 8),
                     include_memory=bool(body.get("includeMemory", True)),
+                    include_projection=False,
                 )
             if action == "search":
                 return semantic_search(
@@ -125,6 +128,7 @@ def internal_semantic_routes(app: App) -> None:
                     session_id=session_id,
                     level=str(body.get("level") or "full"),
                     max_lines=int(body.get("maxLines") or 160),
+                    start_line=(int(body["startLine"]) if body.get("startLine") is not None else None),
                 )
             if action == "recall":
                 return semantic_recall(
@@ -165,6 +169,13 @@ def semantic_routes(app: App) -> None:
         except SemanticError as e:
             return error_response(e.status, str(e))
 
+    @app.post("/api/semantic/test-embed")
+    def semantic_test_embed_post(req):
+        try:
+            return test_embed_connection(req.json if isinstance(req.json, dict) else None)
+        except SemanticError as e:
+            return error_response(e.status, str(e))
+
     @app.get("/api/semantic/stats")
     def semantic_stats_get(req):
         try:
@@ -193,6 +204,7 @@ def semantic_routes(app: App) -> None:
                 session_id=(str(body.get("sessionId") or "").strip() or None),
                 clusters=int(body.get("clusters") or 8),
                 include_memory=bool(body.get("includeMemory", True)),
+                max_points=int(body.get("maxPoints") or 360),
             )
         except SemanticError as e:
             return error_response(e.status, str(e))
@@ -248,6 +260,24 @@ def semantic_routes(app: App) -> None:
                 session_id=(str(body.get("sessionId") or "").strip() or None),
                 level=str(body.get("level") or "full"),
                 max_lines=int(body.get("maxLines") or 160),
+                start_line=(int(body["startLine"]) if body.get("startLine") is not None else None),
+            )
+        except SemanticError as e:
+            return error_response(e.status, str(e))
+
+    @app.post("/api/semantic/recall")
+    def semantic_recall_post(req):
+        body = req.json if isinstance(req.json, dict) else {}
+        try:
+            ws = _resolve_workspace(body.get("workspace"))
+            sid = str(body.get("sessionId") or "").strip()
+            if not sid:
+                raise SemanticError("sessionId is required", 400)
+            return semantic_recall(
+                sid,
+                ws,
+                query=str(body.get("query") or ""),
+                limit=int(body.get("limit") or 12),
             )
         except SemanticError as e:
             return error_response(e.status, str(e))
@@ -268,4 +298,16 @@ def semantic_routes(app: App) -> None:
                     "SELECT id, session_id, workspace, seq, summary_md, working_set_json, turn_node_ids_json, tokens_before, created_at "
                     "FROM semantic_compactions ORDER BY created_at DESC LIMIT 20"
                 ))
-        return {"compactions": rows}
+        enriched = []
+        for r in rows:
+            item = dict(r)
+            try:
+                item["workingSet"] = json.loads(r.get("working_set_json") or "[]")
+            except ValueError:
+                item["workingSet"] = []
+            try:
+                item["turnNodeIds"] = json.loads(r.get("turn_node_ids_json") or "[]")
+            except ValueError:
+                item["turnNodeIds"] = []
+            enriched.append(item)
+        return {"compactions": enriched}

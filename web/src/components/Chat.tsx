@@ -12,6 +12,7 @@ import {
   LuArrowUp,
   LuAudioLines,
   LuCheck,
+  LuCompass,
   LuCopy,
   LuFileText,
   LuFilm,
@@ -58,6 +59,7 @@ import { QuestionCard } from "./QuestionCard";
 import { ReplyStatsLine } from "./ReplyStats";
 import { SubagentsPanel } from "./SubagentsPanel";
 import { TerminalPanel } from "./TerminalPanel";
+import { VectorSpaceExplorer } from "./VectorSpaceExplorer";
 
 const STREAMDOWN_COMPONENTS = { pre: CodeBlock };
 const COMPOSER_HEIGHT_KEY = "pythagoras.composerHeight";
@@ -254,6 +256,9 @@ export function Chat({
   const [kanbanRequestedBoardId, setKanbanRequestedBoardId] = useState<string | null>(null);
   const [filesOpen, setFilesOpen] = useState(false);
   const [gitOpen, setGitOpen] = useState(false);
+  const [semanticOpen, setSemanticOpen] = useState(false);
+  const [requestedSemanticNode, setRequestedSemanticNode] = useState<{ id: string; seq: number } | null>(null);
+  const [semanticError, setSemanticError] = useState<string | null>(null);
   const [requestedFile, setRequestedFile] = useState<{ path: string; seq: number } | null>(null);
   const [subagentItems, setSubagentItems] = useState<SubagentItem[]>([]);
   const [subagentPool, setSubagentPool] = useState<SubagentPool>({
@@ -820,6 +825,39 @@ export function Chat({
   };
 
   const openPanels: DockablePanel[] = [];
+  const activeSemanticNodeIds = useMemo(() => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const add = (id: unknown) => {
+      if (typeof id === "string" && id && !seen.has(id) && out.length < 40) {
+        seen.add(id);
+        out.push(id);
+      }
+    };
+    for (let i = events.length - 1; i >= 0 && out.length < 40; i--) {
+      const ev = events[i];
+      if (ev.type !== "tool_execution_end") continue;
+      const p = (ev.payload ?? {}) as Record<string, any>;
+      const tname = String(p.toolName ?? p.name ?? "");
+      if (!tname.startsWith("semantic_")) continue;
+      const d = p.result?.details;
+      if (!d || typeof d !== "object") continue;
+      add(d.anchor?.id);
+      add(d.from?.id);
+      add(d.to?.id);
+      for (const arr of [d.hits, d.nodes, d.outgoing, d.incoming, d.turns]) {
+        if (Array.isArray(arr)) {
+          for (const item of arr) {
+            add(item?.id);
+            if (Array.isArray(item?.linkedSymbols)) {
+              for (const sym of item.linkedSymbols) add(sym?.id);
+            }
+          }
+        }
+      }
+    }
+    return out;
+  }, [events]);
   if (watching) {
     openPanels.push({
       id: "browser",
@@ -928,6 +966,42 @@ export function Chat({
           onOpenFullBoard={onOpenBoard}
           onClose={() => setKanbanOpen(false)}
         />
+      ),
+    });
+  }
+  if (semanticOpen) {
+    openPanels.push({
+      id: "semantic",
+      label: "Vector Space",
+      subtitle: session.workspace,
+      onClose: () => setSemanticOpen(false),
+      content: (
+        <div className="flex min-h-0 flex-1 flex-col">
+          {semanticError && (
+            <div className="mx-3 mt-2 flex items-center justify-between rounded-lg border border-danger/30 bg-danger/10 px-2.5 py-1.5 text-xs text-danger">
+              <span>{semanticError}</span>
+              <button
+                type="button"
+                onClick={() => setSemanticError(null)}
+                className="ml-2 hover:opacity-75"
+              >
+                ×
+              </button>
+            </div>
+          )}
+          <VectorSpaceExplorer
+            workspace={session.workspace}
+            sessionId={session.id}
+            compact
+            activeNodeIds={activeSemanticNodeIds}
+            requestedNode={requestedSemanticNode}
+            onOpenFile={(relPath) => {
+              setRequestedFile((prev) => ({ path: relPath, seq: (prev?.seq ?? 0) + 1 }));
+              setFilesOpen(true);
+            }}
+            onError={setSemanticError}
+          />
+        </div>
       ),
     });
   }
@@ -1044,6 +1118,20 @@ export function Chat({
             }`}
           >
             <LuKanban className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setSemanticOpen((v) => !v)}
+            title={semanticOpen ? "Hide Vector Space panel" : "Explore workspace Vector Space & semantic memory"}
+            aria-label="Vector Space"
+            aria-expanded={semanticOpen}
+            className={`rounded-lg border px-2 py-1 text-xs transition ${
+              semanticOpen
+                ? "border-accent/40 bg-accent/10 text-accent"
+                : "border-line text-fg-muted hover:bg-fg/5 hover:text-fg"
+            }`}
+          >
+            <LuCompass className="h-3.5 w-3.5" />
           </button>
           <button
             onClick={() => setTerminal((v) => !v)}
@@ -1399,7 +1487,54 @@ export function Chat({
                   </span>
                   <span className="shrink-0 text-fg-subtle">{item.name}</span>
                   {item.detail && <span className="truncate opacity-60">{item.detail}</span>}
+                  {item.status === "done" && item.name.startsWith("semantic_") && (
+                    <button
+                      type="button"
+                      onClick={() => setSemanticOpen(true)}
+                      className="ml-auto shrink-0 rounded border border-line px-1.5 py-0.5 font-sans text-[10px] text-accent transition hover:border-accent/40 hover:bg-accent/10"
+                    >
+                      Vector Space
+                    </button>
+                  )}
                 </div>
+                {item.status === "done" && item.name.startsWith("semantic_") && item.details && (() => {
+                  const chips: { id: string; name: string }[] = [];
+                  const seenChip = new Set<string>();
+                  const pushChip = (obj: any) => {
+                    if (obj && typeof obj.id === "string" && !seenChip.has(obj.id) && chips.length < 6) {
+                      seenChip.add(obj.id);
+                      chips.push({ id: obj.id, name: String(obj.name || obj.id) });
+                    }
+                  };
+                  for (const arr of [
+                    item.details.hits,
+                    item.details.nodes,
+                    item.details.outgoing,
+                    item.details.incoming,
+                    item.details.turns,
+                  ]) {
+                    if (Array.isArray(arr)) arr.forEach(pushChip);
+                  }
+                  if (!chips.length) return null;
+                  return (
+                    <div className="mt-0.5 flex flex-wrap gap-1 pl-4">
+                      {chips.map((c) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => {
+                            setRequestedSemanticNode((prev) => ({ id: c.id, seq: (prev?.seq ?? 0) + 1 }));
+                            setSemanticOpen(true);
+                          }}
+                          title={`Inspect ${c.name} in Vector Space`}
+                          className="rounded border border-line bg-surface/60 px-1.5 py-0.5 font-mono text-[10px] text-fg-muted transition hover:border-accent/40 hover:text-accent"
+                        >
+                          <span className="text-accent">{c.id}</span> {c.name}
+                        </button>
+                      ))}
+                    </div>
+                  );
+                })()}
                 {media && (
                   <div className="mt-1.5 max-w-md overflow-hidden rounded-xl border border-line bg-surface/70">
                     {media.kind === "video" ? (

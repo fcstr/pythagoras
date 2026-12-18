@@ -11,9 +11,11 @@ from .api_agents import INTERNAL_TOKEN
 from .chat_history import list_past_chats, read_past_chat, search_past_chats
 from .chat_modes import (
     KNOWN_TOOLS,
+    OPT_IN_TOOL_NAMES,
     STANDARD,
     ModeError,
     create_mode,
+    default_opt_in_tools_for_mode,
     delete_mode,
     format_tool_list,
     get_mode,
@@ -247,7 +249,27 @@ def modes_and_tools_routes(app: App) -> None:
                 if not tool_name:
                     return error_response(400, "Invalid tool name")
                 t = tool_name[0]
-                if body["enabled"]:
+                if t in OPT_IN_TOOL_NAMES:
+                    from .semantic import get_semantic_config
+
+                    compact_all = bool(get_semantic_config().get("semanticCompactionAllModes"))
+                    default_on = t in default_opt_in_tools_for_mode(
+                        mode,
+                        semantic_compaction_all_modes=compact_all,
+                    )
+                    if body["enabled"]:
+                        sess_off.discard(t)
+                        if not default_on:
+                            sess_on.add(t)
+                        else:
+                            sess_on.discard(t)
+                    else:
+                        sess_on.discard(t)
+                        if default_on:
+                            sess_off.add(t)
+                        else:
+                            sess_off.discard(t)
+                elif body["enabled"]:
                     sess_off.discard(t)
                     if t in mode_off:
                         sess_on.add(t)

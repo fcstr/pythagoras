@@ -1,20 +1,18 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   LuCheck,
+  LuCircleAlert,
   LuCompass,
-  LuDatabase,
-  LuGitBranch,
+  LuPlug,
   LuRefreshCw,
-  LuSearch,
 } from "react-icons/lu";
 import {
   api,
   type SemanticConfig,
-  type SemanticHit,
-  type SemanticMapResponse,
-  type SemanticStats,
+  type SemanticTestEmbedResult,
   type Workspace,
 } from "../api";
+import { VectorSpaceExplorer } from "./VectorSpaceExplorer";
 
 const inputCls =
   "w-full rounded-lg border border-line bg-raised/60 px-3 py-2 text-sm text-fg outline-none transition placeholder:text-fg-faint focus:border-accent/60";
@@ -32,17 +30,12 @@ export function SemanticSettingsPanel({ onError }: { onError: (msg: string) => v
   const [autoIndex, setAutoIndex] = useState(true);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<SemanticTestEmbedResult | null>(null);
 
-  // Live workspace vector explorer
+  // Workspace selector for the shared VectorSpaceExplorer
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [wsPath, setWsPath] = useState("");
-  const [stats, setStats] = useState<SemanticStats | null>(null);
-  const [mapData, setMapData] = useState<SemanticMapResponse | null>(null);
-  const [indexing, setIndexing] = useState(false);
-  const [query, setQuery] = useState("");
-  const [hits, setHits] = useState<SemanticHit[]>([]);
-  const [searching, setSearching] = useState(false);
-  const [expanded, setExpanded] = useState<{ id: string; title: string; text: string } | null>(null);
 
   const hydrate = (c: SemanticConfig) => {
     setCfg(c);
@@ -69,23 +62,6 @@ export function SemanticSettingsPanel({ onError }: { onError: (msg: string) => v
       .catch(() => {});
   }, [onError]);
 
-  const refreshStats = useCallback(
-    async (target: string) => {
-      if (!target) return;
-      try {
-        const s = await api.semanticStats(target);
-        setStats(s);
-      } catch (e) {
-        onError((e as Error).message);
-      }
-    },
-    [onError],
-  );
-
-  useEffect(() => {
-    if (wsPath) void refreshStats(wsPath);
-  }, [wsPath, refreshStats]);
-
   if (!cfg) {
     return (
       <p className="flex items-center gap-2 py-6 text-sm text-fg-subtle">
@@ -94,19 +70,21 @@ export function SemanticSettingsPanel({ onError }: { onError: (msg: string) => v
     );
   }
 
+  const buildPayload = () => ({
+    embedBaseUrl: embedUrl,
+    ...(embedKey ? { embedApiKey: embedKey } : clearKey ? { embedApiKey: null } : {}),
+    embedModel,
+    localDim: Number(localDim) || 256,
+    semanticCompactionAllModes: compactAll,
+    autoIndexOnQuery: autoIndex,
+  });
+
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
     setSaved(false);
     try {
-      const next = await api.saveSemanticConfig({
-        embedBaseUrl: embedUrl,
-        ...(embedKey ? { embedApiKey: embedKey } : clearKey ? { embedApiKey: null } : {}),
-        embedModel,
-        localDim: Number(localDim) || 256,
-        semanticCompactionAllModes: compactAll,
-        autoIndexOnQuery: autoIndex,
-      });
+      const next = await api.saveSemanticConfig(buildPayload());
       hydrate(next);
       setSaved(true);
       window.setTimeout(() => setSaved(false), 2500);
@@ -117,63 +95,16 @@ export function SemanticSettingsPanel({ onError }: { onError: (msg: string) => v
     }
   };
 
-  const runIndex = async (force: boolean) => {
-    if (!wsPath) return;
-    setIndexing(true);
+  const runTestEmbed = async () => {
+    setTesting(true);
+    setTestResult(null);
     try {
-      const st = await api.semanticIndex(wsPath, force);
-      setStats(st);
-      const m = await api.semanticMap(wsPath, 8);
-      setMapData(m);
+      const res = await api.semanticTestEmbed(buildPayload());
+      setTestResult(res);
     } catch (err) {
       onError((err as Error).message);
     } finally {
-      setIndexing(false);
-    }
-  };
-
-  const runSearch = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!wsPath || !query.trim()) return;
-    setSearching(true);
-    try {
-      const r = await api.semanticSearch(wsPath, query.trim(), 10);
-      setHits(r.hits);
-      setExpanded(null);
-    } catch (err) {
-      onError((err as Error).message);
-    } finally {
-      setSearching(false);
-    }
-  };
-
-  const runNear = async (nodeId: string) => {
-    if (!wsPath) return;
-    setSearching(true);
-    try {
-      const r = await api.semanticNavigate(wsPath, { mode: "near", nodeId, limit: 8 });
-      setHits(r.hits || []);
-    } catch (err) {
-      onError((err as Error).message);
-    } finally {
-      setSearching(false);
-    }
-  };
-
-  const runExpand = async (nodeId: string) => {
-    if (!wsPath) return;
-    try {
-      const r = await api.semanticExpand(wsPath, [nodeId], "full");
-      const first = r.nodes[0];
-      if (first) {
-        setExpanded({
-          id: first.id,
-          title: `${first.name} (${first.filePath}:L${first.lines[0]}-${first.lines[1]})`,
-          text: first.text,
-        });
-      }
-    } catch (err) {
-      onError((err as Error).message);
+      setTesting(false);
     }
   };
 
@@ -183,12 +114,16 @@ export function SemanticSettingsPanel({ onError }: { onError: (msg: string) => v
         <div className="flex items-start justify-between gap-3">
           <div>
             <h3 className="text-sm font-medium text-fg">
-              Semantic Context Framework <span className="ml-1 rounded bg-accent/15 px-1.5 py-0.5 text-[10px] text-accent">Experimental</span>
+              Semantic Context Framework{" "}
+              <span className="ml-1 rounded bg-accent/15 px-1.5 py-0.5 text-[10px] text-accent">
+                Experimental
+              </span>
             </h3>
             <p className="mt-0.5 text-xs text-fg-faint">
               Powers the <strong>Semantic (Experimental)</strong> chat mode (vector-space &amp; AST
-              graph navigation instead of raw file reads) and semantic conversation compaction.
-              Active embedder: <code className="font-mono text-fg-muted">{cfg.activeProvider}</code>.
+              graph navigation instead of raw file reads), the dockable in-chat{" "}
+              <strong>Vector Space</strong> panel, and semantic conversation compaction. Active
+              embedder: <code className="font-mono text-fg-muted">{cfg.activeProvider}</code>.
             </p>
           </div>
         </div>
@@ -200,7 +135,10 @@ export function SemanticSettingsPanel({ onError }: { onError: (msg: string) => v
             </span>
             <input
               value={embedUrl}
-              onChange={(e) => setEmbedUrl(e.target.value)}
+              onChange={(e) => {
+                setEmbedUrl(e.target.value);
+                setTestResult(null);
+              }}
               placeholder="http://10.0.0.157:8080  or  http://127.0.0.1:11434  or  https://api.openai.com"
               className={`${inputCls} mt-1 font-mono text-xs`}
             />
@@ -209,7 +147,10 @@ export function SemanticSettingsPanel({ onError }: { onError: (msg: string) => v
             <span className="text-xs text-fg-muted">Embedding model</span>
             <input
               value={embedModel}
-              onChange={(e) => setEmbedModel(e.target.value)}
+              onChange={(e) => {
+                setEmbedModel(e.target.value);
+                setTestResult(null);
+              }}
               placeholder="nomic-embed-text / bge-m3 / text-embedding-3-small"
               className={`${inputCls} mt-1 font-mono text-xs`}
             />
@@ -224,6 +165,7 @@ export function SemanticSettingsPanel({ onError }: { onError: (msg: string) => v
               onChange={(e) => {
                 setEmbedKey(e.target.value);
                 if (e.target.value) setClearKey(false);
+                setTestResult(null);
               }}
               placeholder={cfg.hasEmbedApiKey ? "••••••••" : "Optional"}
               className={`${inputCls} mt-1 font-mono text-xs`}
@@ -278,19 +220,57 @@ export function SemanticSettingsPanel({ onError }: { onError: (msg: string) => v
           <span>Auto-sync changed files incrementally before semantic queries</span>
         </label>
 
-        <button type="submit" disabled={saving} className={primaryCls}>
-          {saving ? (
-            <>
-              <LuRefreshCw className="h-3.5 w-3.5 animate-spin" /> Saving…
-            </>
-          ) : saved ? (
-            <>
-              <LuCheck className="h-3.5 w-3.5" /> Saved
-            </>
-          ) : (
-            "Save semantic settings"
-          )}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="submit" disabled={saving} className={primaryCls}>
+            {saving ? (
+              <>
+                <LuRefreshCw className="h-3.5 w-3.5 animate-spin" /> Saving…
+              </>
+            ) : saved ? (
+              <>
+                <LuCheck className="h-3.5 w-3.5" /> Saved
+              </>
+            ) : (
+              "Save semantic settings"
+            )}
+          </button>
+
+          <button
+            type="button"
+            disabled={testing}
+            onClick={() => void runTestEmbed()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-line px-3 py-1.5 text-xs text-fg-muted transition hover:text-fg disabled:opacity-40"
+          >
+            {testing ? (
+              <LuRefreshCw className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <LuPlug className="h-3.5 w-3.5" />
+            )}
+            {testing ? "Testing…" : "Test embeddings"}
+          </button>
+        </div>
+
+        {testResult && (
+          <div
+            className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-xs ${
+              testResult.ok
+                ? "border-ok/30 bg-ok/10 text-ok"
+                : "border-danger/30 bg-danger/10 text-danger"
+            }`}
+          >
+            {testResult.ok ? (
+              <LuCheck className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <LuCircleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            )}
+            <div className="min-w-0 flex-1">
+              <p>{testResult.ok ? testResult.message : testResult.error}</p>
+              <p className="mt-0.5 font-mono text-[10px] opacity-80">
+                provider={testResult.provider} · dim={testResult.dim} · {testResult.latencyMs}ms
+              </p>
+            </div>
+          </div>
+        )}
       </form>
 
       {/* Live Workspace Vector Explorer */}
@@ -301,170 +281,27 @@ export function SemanticSettingsPanel({ onError }: { onError: (msg: string) => v
               <LuCompass className="h-4 w-4 text-accent" /> Workspace Vector Explorer
             </h3>
             <p className="mt-0.5 text-xs text-fg-faint">
-              Index a workspace, inspect its conceptual clusters, and test hybrid search or
-              neighbor navigation live.
+              Index a workspace, explore its 2D PCA vector map, run hybrid search, vector{" "}
+              <strong>Near / Bridge / Steer</strong>, AST <strong>Graph</strong>, and inspect
+              semantic compactions.
             </p>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            value={wsPath}
-            onChange={(e) => {
-              setWsPath(e.target.value);
-              setMapData(null);
-              setHits([]);
-              setExpanded(null);
-            }}
-            className={`${inputCls} w-auto min-w-[14rem] flex-1 text-xs`}
-          >
-            {workspaces.map((w) => (
-              <option key={w.path} value={w.path} className="bg-surface text-fg">
-                {w.name} ({w.path})
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            disabled={indexing || !wsPath}
-            onClick={() => void runIndex(false)}
-            className={primaryCls}
-          >
-            <LuDatabase className={`h-3.5 w-3.5 ${indexing ? "animate-pulse" : ""}`} />
-            {indexing ? "Indexing…" : "Index & Map"}
-          </button>
-          <button
-            type="button"
-            disabled={indexing || !wsPath}
-            onClick={() => void runIndex(true)}
-            className="rounded-lg border border-line px-2.5 py-1.5 text-xs text-fg-muted hover:text-fg disabled:opacity-40"
-          >
-            Force rebuild
-          </button>
-        </div>
+        <select
+          value={wsPath}
+          onChange={(e) => setWsPath(e.target.value)}
+          aria-label="Workspace to explore"
+          className={`${inputCls} text-xs`}
+        >
+          {workspaces.map((w) => (
+            <option key={w.path} value={w.path} className="bg-surface text-fg">
+              {w.name} ({w.path})
+            </option>
+          ))}
+        </select>
 
-        {stats && (
-          <div className="flex flex-wrap gap-2 text-[11px] font-mono text-fg-muted">
-            <span className="rounded bg-surface px-2 py-0.5 border border-line">
-              {stats.files} files
-            </span>
-            <span className="rounded bg-surface px-2 py-0.5 border border-line">
-              {stats.nodes} nodes
-            </span>
-            <span className="rounded bg-surface px-2 py-0.5 border border-line">
-              {stats.edges} graph edges
-            </span>
-            <span className="rounded bg-surface px-2 py-0.5 border border-line">
-              {stats.embedProvider}
-            </span>
-          </div>
-        )}
-
-        <form onSubmit={runSearch} className="flex gap-2">
-          <div className="relative flex-1">
-            <LuSearch className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-fg-faint" />
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Query vector space (e.g. 'authentication session cookies' or 'compaction')…"
-              className={`${inputCls} pl-8 text-xs`}
-            />
-          </div>
-          <button type="submit" disabled={searching || !wsPath || !query.trim()} className={primaryCls}>
-            Search
-          </button>
-        </form>
-
-        {hits.length > 0 && (
-          <div className="space-y-1.5">
-            {hits.map((h) => (
-              <div
-                key={h.id}
-                className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-surface/70 px-3 py-2 text-xs"
-              >
-                <span className="font-mono text-[10px] text-accent">{h.id}</span>
-                <span className="rounded bg-fg/10 px-1.5 py-0.5 font-mono text-[10px] text-fg-muted">
-                  {h.kind}
-                </span>
-                <span className="font-medium text-fg">{h.name}</span>
-                <span className="font-mono text-[10px] text-fg-faint">
-                  {h.filePath}:L{h.lines[0]}-{h.lines[1]}
-                </span>
-                <span className="ml-auto font-mono text-[10px] text-fg-subtle">
-                  {h.score.toFixed(3)} · {h.inEdges}↙ {h.outEdges}↗
-                </span>
-                <button
-                  type="button"
-                  onClick={() => void runNear(h.id)}
-                  className="rounded border border-line px-1.5 py-0.5 text-[10px] text-fg-muted hover:text-fg"
-                >
-                  Near
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void runExpand(h.id)}
-                  className="rounded border border-line px-1.5 py-0.5 text-[10px] text-accent hover:bg-accent/10"
-                >
-                  Expand
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {expanded && (
-          <div className="rounded-lg border border-accent/30 bg-canvas p-3">
-            <div className="mb-1.5 flex items-center justify-between text-xs">
-              <span className="font-mono text-accent">{expanded.id} — {expanded.title}</span>
-              <button
-                type="button"
-                onClick={() => setExpanded(null)}
-                className="text-fg-faint hover:text-fg"
-              >
-                Close
-              </button>
-            </div>
-            <pre className="max-h-60 overflow-auto whitespace-pre-wrap font-mono text-[11px] text-fg-muted">
-              {expanded.text}
-            </pre>
-          </div>
-        )}
-
-        {mapData && mapData.clusters.length > 0 && (
-          <div className="space-y-2 pt-1">
-            <p className="flex items-center gap-1.5 text-xs font-medium text-fg-muted">
-              <LuGitBranch className="h-3.5 w-3.5 text-accent" /> Conceptual Clusters ({mapData.clusters.length})
-            </p>
-            <div className="grid gap-2 sm:grid-cols-2">
-              {mapData.clusters.map((c) => (
-                <div
-                  key={c.cluster}
-                  className="rounded-lg border border-line bg-surface/60 p-2.5 text-xs"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-medium text-fg">{c.label}</span>
-                    <span className="font-mono text-[10px] text-fg-faint">
-                      {c.nodeCount} nodes · {c.cohesion}
-                    </span>
-                  </div>
-                  <div className="mt-1.5 space-y-0.5">
-                    {c.representatives.slice(0, 3).map((r) => (
-                      <button
-                        key={r.id}
-                        type="button"
-                        onClick={() => void runExpand(r.id)}
-                        className="flex w-full items-center gap-1.5 truncate rounded px-1 py-0.5 text-left font-mono text-[10px] text-fg-muted hover:bg-fg/10 hover:text-fg"
-                      >
-                        <span className="text-accent">{r.id}</span>
-                        <span className="truncate">{r.name}</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
+        {wsPath && <VectorSpaceExplorer workspace={wsPath} onError={onError} />}
       </section>
     </div>
   );
