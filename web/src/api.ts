@@ -1375,6 +1375,59 @@ export const api = {
   config: (id: string) => json<PiConfig>(`/api/sessions/${id}/config`),
   /** Starts pi if needed — only called when the model picker is opened. */
   models: (id: string) => json<PiConfig>(`/api/sessions/${id}/models`),
+  modelsOverview: (opts?: { refresh?: boolean; sessionId?: string }) => {
+    const qs = new URLSearchParams();
+    if (opts?.refresh) qs.set("refresh", "1");
+    if (opts?.sessionId) qs.set("sessionId", opts.sessionId);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return json<ModelsOverview>(`/api/models${suffix}`);
+  },
+  saveModelCredential: (provider: string, apiKey: string) =>
+    json<{ ok: true; provider: string } & ModelsOverview>("/api/models/credentials", {
+      method: "PUT",
+      body: JSON.stringify({ provider, apiKey }),
+    }),
+  deleteModelCredential: (provider: string) =>
+    json<{ ok: true; provider: string; removed: boolean } & ModelsOverview>(
+      `/api/models/credentials?provider=${encodeURIComponent(provider)}`,
+      { method: "DELETE" }
+    ),
+  saveCustomProvider: (
+    provider: string,
+    payload: {
+      name?: string;
+      baseUrl: string;
+      api: string;
+      apiKey?: string;
+      clearApiKey?: boolean;
+      authHeader?: boolean;
+      models: CustomProviderModel[];
+    }
+  ) =>
+    json<{ ok: true; provider: string } & ModelsOverview>("/api/models/providers", {
+      method: "PUT",
+      body: JSON.stringify({ provider, ...payload }),
+    }),
+  scanCustomProvider: (payload: {
+    provider?: string;
+    baseUrl: string;
+    api: string;
+    apiKey?: string;
+    clearApiKey?: boolean;
+    authHeader?: boolean;
+  }) =>
+    json<{ ok: true; models: CustomProviderModel[]; count: number; endpoint: string }>(
+      "/api/models/providers/scan",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    ),
+  deleteCustomProvider: (provider: string) =>
+    json<{ ok: true; provider: string; removed: boolean } & ModelsOverview>(
+      `/api/models/providers?provider=${encodeURIComponent(provider)}`,
+      { method: "DELETE" }
+    ),
   setConfig: (id: string, patch: ConfigPatch) =>
     json<{ ok: true; applied: string[]; state: PiState }>(`/api/sessions/${id}/config`, {
       method: "POST",
@@ -1530,12 +1583,69 @@ export interface PiModel {
   name: string;
   provider: string;
   contextWindow?: number;
+  maxTokens?: number;
   reasoning?: boolean;
+  input?: string[];
   cost?: { input: number; output: number };
 }
 
+export interface CustomProviderModel {
+  id: string;
+  name?: string;
+  reasoning?: boolean;
+  contextWindow?: number;
+  maxTokens?: number;
+  input?: string[];
+}
+
+export interface CustomProviderConfig {
+  name: string;
+  baseUrl: string;
+  api: string;
+  authHeader: boolean;
+  hasApiKey: boolean;
+  apiKeyRef: string | null;
+  models: CustomProviderModel[];
+}
+
+export interface ProviderOverview {
+  id: string;
+  name: string;
+  source: "builtin" | "custom" | "extension";
+  configured: boolean;
+  authStatus: "oauth" | "api_key" | "env" | "adc" | "extension" | "no_auth" | "none";
+  authDetail: string;
+  envVars: string[];
+  placeholder: string;
+  hint: string;
+  hasStoredCredential: boolean;
+  storedCredentialType: string | null;
+  oauthExpiresAt: number | null;
+  oauthExpired: boolean;
+  canSetApiKey: boolean;
+  isDefault: boolean;
+  modelCount: number;
+  customConfig: CustomProviderConfig | null;
+}
+
+export interface ModelsOverview {
+  providers: ProviderOverview[];
+  models: PiModel[];
+  liveDiscovered: boolean;
+  discoveredFrom: string | null;
+  discoveryError: string | null;
+  defaults: {
+    settings: GlobalSettings;
+    stored: Partial<GlobalSettings>;
+    defaults: GlobalSettings;
+    piSettingsPath: string;
+    piAuthPath: string;
+    piModelsPath: string;
+  };
+}
+
 export interface PiState {
-  model: PiModel;
+  model: PiModel | null;
   thinkingLevel: string;
   autoCompactionEnabled?: boolean;
   messageCount?: number;
@@ -1544,13 +1654,14 @@ export interface PiState {
 export interface PiConfig {
   /** False when pi is not running: model and effort are the stored ones. */
   live: boolean;
+  error?: string;
   state: PiState;
   thinking: { levels: string[] };
   models: { models: PiModel[] };
   stats: null | {
     tokens: { input: number; output: number; total: number };
     cost: number;
-    contextUsage: { tokens: number; contextWindow: number; percent: number };
+    contextUsage?: { tokens: number; contextWindow: number; percent: number } | null;
     toolCalls: number;
     totalMessages: number;
   };

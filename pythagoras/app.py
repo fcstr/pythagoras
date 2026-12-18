@@ -28,6 +28,7 @@ from .api_guard import guard_routes, internal_guard_routes
 from .api_kanban import internal_kanban_routes, kanban_routes
 from .api_mcp import mcp_routes
 from .api_media import internal_media_routes, media_routes
+from .api_models import models_routes, record_discovered_models
 from .media import media_store
 from .api_modes_tools import internal_modes_routes, modes_and_tools_routes
 from .api_ops import ops_routes
@@ -986,6 +987,19 @@ def build_app(web_dist: Optional[str] = None) -> App:
             },
         }
 
+    def _normalize_pi_state(state: Any, session: dict) -> dict:
+        normalized = dict(state) if isinstance(state, dict) else {}
+        model = normalized.get("model")
+        fallback = _offline_config(session)["state"]["model"]
+        if not isinstance(model, dict) or not str(model.get("id") or "").strip():
+            normalized["model"] = fallback
+        elif (
+            str(model.get("id") or "").strip() == "unknown"
+            and str(model.get("provider") or "").strip() == "unknown"
+        ):
+            normalized["model"] = fallback
+        return normalized
+
     @app.get("/api/sessions/:id/config")
     def session_config_get(req):
         session = get_session(req.params["id"])
@@ -995,7 +1009,7 @@ def build_app(web_dist: Optional[str] = None) -> App:
             return _offline_config(session)
         try:
             client = sessions.client(session["id"])
-            state = client.get_state()
+            state = _normalize_pi_state(client.get_state(), session)
             stats = _apply_context_window_override(state, client.get_stats())
             return {
                 "live": True,
@@ -1019,17 +1033,21 @@ def build_app(web_dist: Optional[str] = None) -> App:
             return error_response(404, "Not found")
         try:
             client = sessions.client(session["id"])
-            state = client.get_state()
+            state = _normalize_pi_state(client.get_state(), session)
             stats = _apply_context_window_override(state, client.get_stats())
+            models = client.get_models()
+            record_discovered_models(models, f"session:{session['id']}")
             return {
                 "live": True,
                 "state": state,
                 "thinking": {"levels": client.get_thinking_levels()},
-                "models": {"models": client.get_models()},
+                "models": {"models": models},
                 "stats": stats,
             }
         except FileNotFoundError:
-            return _offline_config(session)
+            offline = _offline_config(session)
+            offline["error"] = "pi binary not found — check PI_BIN or install @earendil-works/pi-coding-agent"
+            return offline
         except Exception as e:
             return _err(e)
 
@@ -1060,7 +1078,7 @@ def build_app(web_dist: Optional[str] = None) -> App:
             if isinstance(body.get("autoRetry"), bool):
                 client.set_auto_retry(body["autoRetry"])
                 applied.append("autoRetry")
-            state = client.get_state()
+            state = _normalize_pi_state(client.get_state(), session)
             # Recorded so the choice survives a restart. Taken from the
             # resolved state rather than the request: pi coerces the thinking
             # level on a non-reasoning model, and storing what was asked for
@@ -1328,6 +1346,7 @@ def build_app(web_dist: Optional[str] = None) -> App:
     routines_routes(app)
     skills_routes(app)
     mcp_routes(app)
+    models_routes(app)
     browser_routes(app)
     voice_routes(app)
     terminal_routes(app)
