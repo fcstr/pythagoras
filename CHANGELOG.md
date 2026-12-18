@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.15 (2026-12-18)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Other Changes
+* feat: allow pasting images and sending media attachments in chat by @fcstr in https://github.com/fcstr/pythagoras/pull/57
+* feat: Settings -> Models provider management, endpoint scanning, and model picker by @fcstr in https://github.com/fcstr/pythagoras/pull/59
+* feat(semantic): [Experimental WIP] Semantic Context Framework, Vector Space Explorer & Semantic Mode by @fcstr in https://github.com/fcstr/pythagoras/pull/60
+
+
+**Full Changelog**: https://github.com/fcstr/pythagoras/compare/v0.1.14...v0.1.15
+
 ## 0.1.14 (2026-12-16)
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
