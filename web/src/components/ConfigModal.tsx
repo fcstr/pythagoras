@@ -5,6 +5,7 @@ import {
   LuChevronRight,
   LuCircleAlert,
   LuCompass,
+  LuCpu,
   LuDownload,
   LuExternalLink,
   LuFileJson,
@@ -40,6 +41,7 @@ import { ChannelsPanel } from "./ChannelsPanel";
 import { GuardSettings } from "./GuardSettings";
 import { LogsPanel } from "./LogsPanel";
 import { MediaSettingsPanel } from "./MediaSettingsPanel";
+import { ModelsPanel } from "./ModelsPanel";
 import { SemanticSettingsPanel } from "./SemanticSettingsPanel";
 import { SkillsPanel } from "./SkillsPanel";
 import { McpPanel } from "./McpPanel";
@@ -54,6 +56,7 @@ import { Modal } from "./Modal";
 
 export type Tab =
   | "general"
+  | "models"
   | "auth"
   | "modes"
   | "subagents"
@@ -80,6 +83,12 @@ const TABS: { id: Tab; label: string; icon: ReactNode; hint: string }[] = [
     label: "General",
     icon: <LuSlidersHorizontal />,
     hint: "Defaults applied to new sessions",
+  },
+  {
+    id: "models",
+    label: "Models",
+    icon: <LuCpu />,
+    hint: "Providers, API keys, custom endpoints, and available models",
   },
   {
     id: "auth",
@@ -245,7 +254,10 @@ export function ConfigModal({
         </div>
       )}
 
-      {nav.kind === "tab" && nav.id === "general" && <GeneralPanel onError={setError} />}
+      {nav.kind === "tab" && nav.id === "general" && (
+        <GeneralPanel onError={setError} onOpenModels={() => setNav({ kind: "tab", id: "models" })} />
+      )}
+      {nav.kind === "tab" && nav.id === "models" && <ModelsPanel onError={setError} />}
       {nav.kind === "tab" && nav.id === "auth" && <AuthPanel onError={setError} />}
       {nav.kind === "tab" && nav.id === "modes" && <ModesPanel onError={setError} />}
       {nav.kind === "tab" && nav.id === "subagents" && <SubagentSettingsPanel onError={setError} />}
@@ -445,10 +457,19 @@ function ReportDefault({ onError }: { onError: (e: string) => void }) {
   );
 }
 
-function GeneralPanel({ onError }: { onError: (e: string) => void }) {
+function GeneralPanel({
+  onError,
+  onOpenModels,
+}: {
+  onError: (e: string) => void;
+  onOpenModels: () => void;
+}) {
   /** Only the explicit overrides — an empty field means "inherit". */
   const [stored, setStored] = useState<Partial<GlobalSettings> | null>(null);
   const [defaults, setDefaults] = useState<GlobalSettings | null>(null);
+  const [availableModels, setAvailableModels] = useState<
+    { id: string; name: string; provider: string }[]
+  >([]);
   const [meta, setMeta] = useState<{
     executor: string;
     workspaceRoot: string;
@@ -470,11 +491,14 @@ function GeneralPanel({ onError }: { onError: (e: string) => void }) {
   const [ctxBusy, setCtxBusy] = useState(false);
 
   const load = () =>
-    api
-      .settings()
-      .then((r) => {
+    Promise.all([
+      api.settings(),
+      api.modelsOverview().catch(() => null),
+    ])
+      .then(([r, overview]) => {
         setStored(r.stored);
         setDefaults(r.defaults);
+        if (overview?.models) setAvailableModels(overview.models);
         setKeepRecent(r.compaction.keepRecentTokens);
         setLeanContext(Boolean(r.leanContext));
         setLeanStats(r.leanStats ?? null);
@@ -542,6 +566,60 @@ function GeneralPanel({ onError }: { onError: (e: string) => void }) {
         hint="Leave a field empty to inherit it from pi's own settings.json. A session keeps whatever you pick for it under the chat box."
       >
         <div className="space-y-3">
+          {availableModels.length > 0 && (
+            <label className="block">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs text-fg-muted">Quick pick from discovered models</span>
+                <button
+                  type="button"
+                  onClick={onOpenModels}
+                  className="text-[11px] text-accent hover:underline"
+                >
+                  Manage providers &amp; keys →
+                </button>
+              </div>
+              <select
+                value={
+                  stored.provider && stored.model ? `${stored.provider}\u0000${stored.model}` : ""
+                }
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (!val) {
+                    setStored({ ...stored, provider: "", model: "" });
+                    return;
+                  }
+                  const [prov, mod] = val.split("\u0000");
+                  setStored({ ...stored, provider: prov, model: mod });
+                }}
+                className={`${inputCls} mt-1 font-mono text-xs`}
+              >
+                <option value="" className="bg-surface text-fg">
+                  Inherit ({defaults.provider || "pi"} / {defaults.model || "default"})
+                </option>
+                {availableModels.map((m) => (
+                  <option
+                    key={`${m.provider}/${m.id}`}
+                    value={`${m.provider}\u0000${m.id}`}
+                    className="bg-surface text-fg"
+                  >
+                    {m.provider} / {m.name} ({m.id})
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {availableModels.length === 0 && (
+            <div className="flex items-center justify-between rounded-lg border border-line bg-raised/40 px-3 py-2 text-xs text-fg-subtle">
+              <span>Want to see available models or configure API keys?</span>
+              <button
+                type="button"
+                onClick={onOpenModels}
+                className="font-medium text-accent hover:underline"
+              >
+                Open Models →
+              </button>
+            </div>
+          )}
           <Inherited label="Provider" value={defaults.provider}>
             <input
               value={stored.provider ?? ""}

@@ -64,15 +64,18 @@ export function ContextPill({
   const [note, setNote] = useState<{ text: string; error: boolean } | null>(null);
   const ref = useRef<HTMLDivElement>(null);
 
+  const usage = cfg.stats?.contextUsage ?? null;
+  const usageWindow = usage?.contextWindow ?? 0;
+
   useEffect(() => {
     if (!open) return;
-    setCtxInput(cfg.stats.contextUsage.contextWindow ? String(cfg.stats.contextUsage.contextWindow) : "");
+    setCtxInput(usageWindow ? String(usageWindow) : "");
     if (keepRecent !== null) return;
     api
       .settings()
       .then((r) => setKeepRecent(r.compaction.keepRecentTokens))
       .catch(() => {});
-  }, [open, keepRecent, cfg.stats.contextUsage.contextWindow]);
+  }, [open, keepRecent, usageWindow]);
 
   useEffect(() => {
     if (!open) return;
@@ -93,10 +96,11 @@ export function ContextPill({
     };
   }, [open]);
 
-  const usage = cfg.stats.contextUsage;
+  if (!usage) return null;
   const pct = usage.percent ?? 0;
   const t = tone(pct);
-  const auto = cfg.state.autoCompactionEnabled !== false;
+  const auto = cfg.state?.autoCompactionEnabled !== false;
+  const model = cfg.state?.model ?? null;
 
   const compactNow = async () => {
     setBusy("compact");
@@ -135,11 +139,11 @@ export function ContextPill({
   };
 
   const rows: [string, string][] = [
-    ["Input", cfg.stats.tokens.input.toLocaleString()],
-    ["Output", cfg.stats.tokens.output.toLocaleString()],
+    ["Input", (cfg.stats.tokens?.input ?? 0).toLocaleString()],
+    ["Output", (cfg.stats.tokens?.output ?? 0).toLocaleString()],
     ["Messages", String(cfg.stats.totalMessages ?? 0)],
     ["Tool calls", String(cfg.stats.toolCalls ?? 0)],
-    ["Cost", `$${cfg.stats.cost.toFixed(4)}`],
+    ["Cost", `$${(cfg.stats.cost ?? 0).toFixed(4)}`],
   ];
 
   return (
@@ -170,8 +174,8 @@ export function ContextPill({
             />
           </div>
           <p className="mt-1.5 text-[11px] tabular-nums text-fg-subtle">
-            {usage.tokens.toLocaleString()} of {usage.contextWindow.toLocaleString()} tokens ·{" "}
-            {Math.max(0, usage.contextWindow - usage.tokens).toLocaleString()} left
+            {(usage.tokens ?? 0).toLocaleString()} of {(usage.contextWindow ?? 0).toLocaleString()} tokens ·{" "}
+            {Math.max(0, (usage.contextWindow ?? 0) - (usage.tokens ?? 0)).toLocaleString()} left
           </p>
 
           <div className="my-3 border-t border-line" />
@@ -203,7 +207,7 @@ export function ContextPill({
             <div className="mt-2 rounded-lg bg-raised/40 px-2 py-2">
               <KeepRecent
                 value={keepRecent}
-                contextWindow={usage.contextWindow}
+                contextWindow={usage.contextWindow ?? 0}
                 onChange={setKeepRecent}
                 onCommit={saveKeepRecent}
                 disabled={busy !== null}
@@ -260,7 +264,7 @@ export function ContextPill({
             ))}
           </dl>
 
-          {cfg.state.model?.id && (
+          {model?.id && model.id !== "unknown" && model.id !== "default" && (
             <div className="mt-3 border-t border-line pt-2.5">
               <p className="mb-1 text-[11px] text-fg-subtle">Override model context window</p>
               <div className="flex items-center gap-1.5">
@@ -281,9 +285,9 @@ export function ContextPill({
                     setSavingCtx(true);
                     setNote(null);
                     try {
-                      const spec = cfg.state.model.provider
-                        ? `${cfg.state.model.provider}/${cfg.state.model.id}`
-                        : cfg.state.model.id;
+                      const spec = model.provider
+                        ? `${model.provider}/${model.id}`
+                        : model.id;
                       await api.setModelContextWindow(spec, Number(ctxInput));
                       await onChanged();
                       setNote({ text: "Context window updated.", error: false });

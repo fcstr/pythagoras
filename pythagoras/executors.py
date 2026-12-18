@@ -34,24 +34,28 @@ def resolve_pi_bin() -> str:
     found = shutil.which("pi")
     if found:
         return found
-    local_candidates = [
-        os.path.join(_REPO_ROOT, "node_modules", ".bin", "pi"),
-        *sorted(
-            glob.glob(
-                os.path.join(
-                    _REPO_ROOT,
-                    "node_modules",
-                    ".bun",
-                    "*pi-coding-agent*",
-                    "node_modules",
-                    ".bin",
-                    "pi",
+    bin_names = ("pi.exe", "pi.cmd", "pi") if os.name == "nt" else ("pi",)
+    local_candidates: list[str] = []
+    for name in bin_names:
+        local_candidates.append(os.path.join(_REPO_ROOT, "node_modules", ".bin", name))
+    for name in bin_names:
+        local_candidates.extend(
+            sorted(
+                glob.glob(
+                    os.path.join(
+                        _REPO_ROOT,
+                        "node_modules",
+                        ".bun",
+                        "*pi-coding-agent*",
+                        "node_modules",
+                        ".bin",
+                        name,
+                    )
                 )
             )
-        ),
-    ]
+        )
     for candidate in local_candidates:
-        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+        if os.path.isfile(candidate) and (os.name == "nt" or os.access(candidate, os.X_OK)):
             return candidate
     return "pi"
 

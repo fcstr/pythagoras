@@ -9,6 +9,7 @@ import {
   type SessionToolsView,
 } from "../api";
 import { ContextPill } from "./ContextPill";
+import { filterCatalogueModels, MAX_FILTERED_MODELS } from "../models-config";
 
 /**
  * pi's levels, and the same list the server falls back to.
@@ -29,6 +30,19 @@ const DEFAULT_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max
  */
 const CATALOGUE_KEY = "modelCatalogue.v2";
 const LEVELS_KEY = "pythagoras.thinkingLevels";
+let syncedCatalogueOnce = false;
+
+export function invalidateModelCatalogueCache(): void {
+  syncedCatalogueOnce = false;
+  try {
+    localStorage.removeItem(CATALOGUE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event("pythagoras-models-changed"));
+  }
+}
 
 function readLevelsCache(): Record<string, string[]> {
   try {
@@ -68,6 +82,7 @@ function cachedModels(): PiModel[] {
 const cacheModels = (models: PiModel[]) => {
   try {
     if (models.length) localStorage.setItem(CATALOGUE_KEY, JSON.stringify(models));
+    else localStorage.removeItem(CATALOGUE_KEY);
   } catch {
     // A full quota is not worth failing a dropdown over.
   }
@@ -78,8 +93,10 @@ const MAX_RECENTS = 4;
 
 const modelKey = (m: { provider?: string; id: string }) => (m.provider ? `${m.provider}/${m.id}` : m.id);
 
-const isSameModel = (a: { provider?: string; id: string }, b: { provider?: string; id: string }) =>
-  a.id === b.id && (!a.provider || !b.provider || a.provider === b.provider);
+const isSameModel = (
+  a: { provider?: string; id?: string } | null | undefined,
+  b: { provider?: string; id?: string } | null | undefined,
+) => Boolean(a?.id && b?.id && a.id === b.id && (!a.provider || !b.provider || a.provider === b.provider));
 
 function readRecents(): string[] {
   try {
@@ -101,7 +118,8 @@ function pushRecent(key: string): string[] {
 }
 
 /** "Anthropic: Claude Sonnet 5" reads better as "Claude Sonnet 5". */
-const shortName = (m: { name: string }) => m.name.split(":").pop()!.trim();
+const shortName = (m?: { name?: string | null; id?: string | null } | null) =>
+  (m?.name || m?.id || "pi's default").split(":").pop()!.trim();
 
 /**
  * Where a model actually runs.
@@ -273,8 +291,13 @@ export function ComposerBar({
       .models(sessionId)
       .then((next) => {
         setCfg(next);
-        cacheModels(next.models?.models ?? []);
-        if (next.thinking?.levels?.length) {
+        if (next.error) {
+          setConfigError(next.error);
+        } else {
+          syncedCatalogueOnce = true;
+          cacheModels(next.models?.models ?? []);
+        }
+        if (next.thinking?.levels?.length && next.state?.model?.id) {
           saveLevelsFor(next.state.model.provider, next.state.model.id, next.thinking.levels);
         }
       })
@@ -284,11 +307,21 @@ export function ComposerBar({
       .finally(() => setLoadingCatalogue(false));
   };
 
-  // Only when there is nothing cached at all. After that the list is what you
-  // last saw until you ask for a new one — this call starts pi.
+  // Paint immediately from localStorage cache, but refresh once per page load
+  // (or after Settings -> Models edits) so newly configured providers appear.
   useEffect(() => {
-    if (open === "model" && !cfg.models.models.length && !loadingCatalogue) refreshCatalogue();
+    if (open === "model" && (!cfg.models.models.length || !syncedCatalogueOnce) && !loadingCatalogue) {
+      refreshCatalogue();
+    }
   }, [open]);
+
+  useEffect(() => {
+    const onChanged = () => {
+      setCfg((prev) => ({ ...prev, models: { models: [] } }));
+    };
+    window.addEventListener("pythagoras-models-changed", onChanged);
+    return () => window.removeEventListener("pythagoras-models-changed", onChanged);
+  }, []);
 
   // Refresh once a run ends so token and cost figures stay current.
   useEffect(() => {
@@ -325,6 +358,11 @@ export function ComposerBar({
     };
   }, [open]);
 
+  const currentModel: PiModel = cfg.state?.model ?? {
+    id: "",
+    name: "pi's default",
+    provider: "",
+  };
   const models = cfg.models.models ?? [];
   const byKey = useMemo(() => new Map(models.map((m) => [modelKey(m), m])), [models]);
   const byId = useMemo(() => {
@@ -349,18 +387,20 @@ export function ComposerBar({
     for (const entry of recents) {
       add(byKey.get(entry) ?? byId.get(entry));
     }
-    if (cfg.state.model.id) {
-      add(byKey.get(modelKey(cfg.state.model)) ?? cfg.state.model);
+    if (
+      currentModel.id &&
+      currentModel.id !== "default" &&
+      !(currentModel.id === "unknown" && currentModel.provider === "unknown")
+    ) {
+      add(byKey.get(modelKey(currentModel)) ?? currentModel);
     }
     return out;
-  }, [recents, cfg, byKey, byId]);
+  }, [recents, currentModel, byKey, byId]);
 
-  const filtered = useMemo(() => {
-    const q = filter.trim().toLowerCase();
-    return (
-      q ? models.filter((m) => `${m.provider} ${m.id} ${m.name}`.toLowerCase().includes(q)) : models
-    ).slice(0, 200);
-  }, [models, filter]);
+  const { visible: filtered, totalMatches } = useMemo(
+    () => filterCatalogueModels(models, filter, MAX_FILTERED_MODELS),
+    [models, filter]
+  );
 
   const applyModel = async (target: Pick<PiModel, "provider" | "id">) => {
     setBusy(true);
@@ -385,10 +425,10 @@ export function ComposerBar({
     if (cfg.state.thinkingLevel && cfg.state.thinkingLevel !== "off") {
       lastNonOffRef.current = cfg.state.thinkingLevel;
     }
-    if (cfg.live && cfg.thinking?.levels?.length) {
-      saveLevelsFor(cfg.state.model.provider, cfg.state.model.id, cfg.thinking.levels);
+    if (cfg.live && cfg.thinking?.levels?.length && currentModel.id) {
+      saveLevelsFor(currentModel.provider, currentModel.id, cfg.thinking.levels);
     }
-  }, [cfg.state.thinkingLevel, cfg.state.model.provider, cfg.state.model.id, cfg.live, cfg.thinking?.levels]);
+  }, [cfg.state?.thinkingLevel, currentModel.provider, currentModel.id, cfg.live, cfg.thinking?.levels]);
 
   const offLevel = levels.includes("off") ? "off" : null;
   const nonOffLevels = levels.filter((l) => l !== "off");
@@ -465,13 +505,13 @@ export function ComposerBar({
           className={`max-w-[220px] truncate rounded-lg px-2 py-1.5 transition disabled:opacity-50 ${
             open === "model" ? "bg-fg/10 text-fg" : "text-fg-subtle hover:bg-fg/5 hover:text-fg-muted"
           }`}
-          title={cfg.state.model.id}
+          title={currentModel.id || currentModel.name}
         >
           <span className="inline-flex items-center gap-1.5">
-            {origin(cfg.state.model.provider).local && (
+            {origin(currentModel.provider).local && (
               <span className="h-1.5 w-1.5 rounded-full bg-ok" title="Running locally" />
             )}
-            {shortName(cfg.state.model)}
+            {shortName(currentModel)}
           </span>
         </button>
         {isBinaryThinking ? (
@@ -576,7 +616,7 @@ export function ComposerBar({
             <LuGlobe className="h-3.5 w-3.5" />
           </button>
         )}
-        {cfg.stats && (
+        {cfg.stats?.contextUsage && (
           <ContextPill
             sessionId={sessionId}
             cfg={cfg as PiConfig & { stats: NonNullable<PiConfig["stats"]> }}
@@ -617,7 +657,7 @@ export function ComposerBar({
                   title={modelKey(m)}
                 >
                   <span className="truncate">{shortName(m)}</span>
-                  {isSameModel(m, cfg.state.model) && <span className="text-fg-muted">✓</span>}
+                  {isSameModel(m, currentModel) && <span className="text-fg-muted">✓</span>}
                   <OriginTag provider={m.provider} />
                 </button>
               ))}
@@ -656,7 +696,16 @@ export function ComposerBar({
                   </button>
                 ))}
                 {filtered.length === 0 && (
-                  <p className="px-3 py-2 text-xs text-fg-subtle">No matches</p>
+                  <p className="px-3 py-2 text-xs text-fg-subtle">
+                    {models.length === 0
+                      ? "No models available — configure a provider in Settings"
+                      : "No matches"}
+                  </p>
+                )}
+                {totalMatches > filtered.length && (
+                  <p className="border-t border-line px-3 py-1.5 text-[11px] text-fg-faint">
+                    Showing {filtered.length} of {totalMatches} — type to filter
+                  </p>
                 )}
               </div>
             </>
