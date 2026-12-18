@@ -260,10 +260,41 @@ function extractFlaggedFromResult(result: any): { id: string; signals: string[] 
 }
 
 function summarizeToolInput(p: any): string | undefined {
+  const name = String(p.toolName ?? p.name ?? "");
   const input = p.input ?? p.args ?? p.parameters;
   if (!input) return undefined;
   if (typeof input === "string") return truncate(input);
   if (typeof input === "object") {
+    if (name === "semantic_map") {
+      const c = input.clusters ? `${input.clusters} clusters` : "workspace clusters";
+      return c;
+    }
+    if (name === "semantic_navigate") {
+      const mode = String(input.mode ?? "");
+      if (mode === "bridge" && input.nodeId && input.targetId) {
+        return truncate(`bridge ${input.nodeId} ↔ ${input.targetId}`);
+      }
+      if (mode === "steer") {
+        const pos = Array.isArray(input.toward) ? input.toward.join(",") : "";
+        const neg = Array.isArray(input.away) && input.away.length ? ` −[${input.away.join(",")}]` : "";
+        return truncate(`steer +[${pos}]${neg}`);
+      }
+      if (mode === "graph" && input.nodeId) {
+        return truncate(`graph ${input.nodeId}${input.relation ? ` (${input.relation})` : ""}`);
+      }
+      if (mode === "near" && input.nodeId) {
+        return truncate(`near ${input.nodeId}`);
+      }
+    }
+    if (name === "semantic_expand") {
+      const ids = Array.isArray(input.nodeIds) ? input.nodeIds.join(", ") : String(input.nodeIds ?? "");
+      const lvl = input.level ? String(input.level) : "full";
+      const start = input.startLine ? ` @L${input.startLine}` : "";
+      return truncate(`${lvl}${start} · ${ids}`);
+    }
+    if (name === "semantic_recall") {
+      return input.query ? truncate(String(input.query)) : "recent compacted turns";
+    }
     const first =
       input.command ?? input.file_path ?? input.path ?? input.pattern ?? input.query;
     if (typeof first === "string") return truncate(first);

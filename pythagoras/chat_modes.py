@@ -43,9 +43,24 @@ KNOWN_TOOLS: tuple[dict[str, str], ...] = (
     {"name": "generate_video", "group": "Media", "description": "Generate a video clip from a prompt or starting frame"},
     {"name": "show_image", "group": "Media", "description": "Display an existing workspace image inline in chat"},
     {"name": "show_video", "group": "Media", "description": "Display an existing workspace video inline in chat"},
+    {"name": "semantic_map", "group": "Semantic", "description": "Clustered vector map of workspace symbols and memory"},
+    {"name": "semantic_search", "group": "Semantic", "description": "Hybrid vector + symbol search returning compact Node IDs"},
+    {"name": "semantic_navigate", "group": "Semantic", "description": "Navigate by Node ID: near, bridge, steer (toward/away), or AST graph"},
+    {"name": "semantic_expand", "group": "Semantic", "description": "Progressive zoom (signature / skeleton / full) on exact Node IDs"},
+    {"name": "semantic_recall", "group": "Semantic", "description": "Recall semantically compacted conversation turns and symbol anchors"},
 )
 
 KNOWN_TOOL_NAMES = frozenset(t["name"] for t in KNOWN_TOOLS)
+
+# Tools that are only loaded when explicitly enabled by a chat mode (toolsOn),
+# per-chat tools_on override, or global semantic compaction.
+OPT_IN_TOOL_NAMES = frozenset({
+    "semantic_map",
+    "semantic_search",
+    "semantic_navigate",
+    "semantic_expand",
+    "semantic_recall",
+})
 
 BUILTIN_MODES: tuple[dict[str, Any], ...] = (
     {
@@ -93,6 +108,38 @@ BUILTIN_MODES: tuple[dict[str, Any], ...] = (
         ),
         "toolsOff": ["write", "edit", "bash"],
         "toolsOn": [],
+        "provider": None,
+        "model": None,
+        "thinkingLevel": None,
+        "temperature": None,
+    },
+    {
+        "id": "semantic",
+        "name": "Semantic (Experimental)",
+        "builtin": True,
+        "description": "Vector-space & AST-graph exploration mode: raw read/grep/find/ls replaced by semantic tools + semantic compaction.",
+        "instructions": (
+            "# Chat Mode: Semantic (Experimental)\n\n"
+            "You are working in Semantic mode. Raw file reading and text grepping (`read`, `grep`, `find`, `ls`) are disabled; "
+            "explore the codebase and archived conversation memory through the Semantic Context Framework:\n"
+            "1. Start broad with `semantic_map` to see conceptual clusters and representative Node IDs (solves unknown-unknowns).\n"
+            "2. Enter a topic with `semantic_search` — it returns compact Node IDs, signatures, and graph edge counts.\n"
+            "3. Navigate purely by Node ID with `semantic_navigate`:\n"
+            "   - `mode='near'` for embedding neighbors,\n"
+            "   - `mode='bridge'` to find nodes sitting geometrically between two concepts,\n"
+            "   - `mode='steer'` (`toward=[...]`, `away=[...]`) for vector arithmetic without guessing keywords,\n"
+            "   - `mode='graph'` for exact structural edges (`imports`, `calls`, `contains`, `touched_in_turn`).\n"
+            "4. Zoom in progressively with `semantic_expand` (`signature` → `skeleton` → `full` with line numbers) before calling `edit` or `write`.\n"
+            "5. After conversation compaction, use `semantic_recall` or the Semantic Working Set Node IDs to pull back archived turns and symbol anchors on demand."
+        ),
+        "toolsOff": ["read", "grep", "find", "ls"],
+        "toolsOn": [
+            "semantic_map",
+            "semantic_search",
+            "semantic_navigate",
+            "semantic_expand",
+            "semantic_recall",
+        ],
         "provider": None,
         "model": None,
         "thinkingLevel": None,
@@ -314,12 +361,57 @@ def effective_excluded_tools(session: dict[str, Any]) -> list[str]:
     return sorted(excluded)
 
 
+def default_opt_in_tools_for_mode(
+    mode: Optional[dict[str, Any]],
+    *,
+    semantic_compaction_all_modes: bool = False,
+) -> set[str]:
+    """Return opt-in tools active by default for `mode`."""
+    m = mode or BUILTIN_MODES[0]
+    mode_on = set(m.get("toolsOn") or []) & OPT_IN_TOOL_NAMES
+    mode_off = set(m.get("toolsOff") or [])
+    defaults = set(mode_on)
+    if m.get("id") == "semantic" or semantic_compaction_all_modes:
+        defaults.add("semantic_recall")
+    return defaults - mode_off
+
+
+def enabled_opt_in_tools(
+    session: dict[str, Any],
+    *,
+    semantic_compaction_all_modes: Optional[bool] = None,
+) -> list[str]:
+    """Compute final sorted list of enabled opt-in tools (e.g. semantic_*) for `session`."""
+    if semantic_compaction_all_modes is None:
+        from .semantic import get_semantic_config
+
+        semantic_compaction_all_modes = bool(get_semantic_config().get("semanticCompactionAllModes"))
+    mode = get_mode(session.get("mode")) or BUILTIN_MODES[0]
+    defaults = default_opt_in_tools_for_mode(
+        mode,
+        semantic_compaction_all_modes=semantic_compaction_all_modes,
+    )
+    sess_off = set(parse_tool_list(session.get("tools_off")))
+    sess_on = set(parse_tool_list(session.get("tools_on"))) & OPT_IN_TOOL_NAMES
+    return sorted((defaults | sess_on) - sess_off)
+
+
 def session_tools_view(session: dict[str, Any]) -> dict[str, Any]:
+    from .semantic import get_semantic_config
+
+    compact_all = bool(get_semantic_config().get("semanticCompactionAllModes"))
     mode = get_mode(session.get("mode")) or BUILTIN_MODES[0]
     mode_off = set(mode.get("toolsOff") or [])
     sess_off = set(parse_tool_list(session.get("tools_off")))
     sess_on = set(parse_tool_list(session.get("tools_on")))
     excluded = set(effective_excluded_tools(session))
+    default_opt_in = default_opt_in_tools_for_mode(
+        mode,
+        semantic_compaction_all_modes=compact_all,
+    )
+    active_opt_in = set(
+        enabled_opt_in_tools(session, semantic_compaction_all_modes=compact_all)
+    )
 
     is_child = bool(session.get("parent_id"))
     tools = []
@@ -327,17 +419,30 @@ def session_tools_view(session: dict[str, Any]) -> dict[str, Any]:
         name = t["name"]
         if is_child and name in ("subagent", "subagents"):
             continue
-        tools.append({
-            **t,
-            "enabled": name not in excluded,
-            "disabledByMode": name in mode_off and name not in sess_on,
-            "overridden": name in sess_off or name in sess_on,
-        })
+        if name in OPT_IN_TOOL_NAMES:
+            is_enabled = name in active_opt_in
+            is_default = name in default_opt_in
+            tools.append({
+                **t,
+                "enabled": is_enabled,
+                "optIn": True,
+                "disabledByMode": (not is_default) and (not is_enabled),
+                "overridden": is_enabled != is_default,
+            })
+        else:
+            tools.append({
+                **t,
+                "enabled": name not in excluded,
+                "optIn": False,
+                "disabledByMode": name in mode_off and name not in sess_on,
+                "overridden": name in sess_off or name in sess_on,
+            })
     return {
         "mode": mode["id"],
         "modeName": mode["name"],
         "excluded": sorted(excluded),
         "toolsOff": sorted(sess_off),
         "toolsOn": sorted(sess_on),
+        "semanticCompactActive": mode["id"] == "semantic" or compact_all,
         "tools": tools,
     }

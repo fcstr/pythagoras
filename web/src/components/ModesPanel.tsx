@@ -90,6 +90,11 @@ export function ModesPanel({ onError }: { onError: (msg: string) => void }) {
                       {m.toolsOff.length} tool{m.toolsOff.length === 1 ? "" : "s"} off
                     </span>
                   )}
+                  {m.toolsOn.length > 0 && (
+                    <span className="rounded bg-accent/10 px-1.5 py-0.5 text-[10px] text-accent">
+                      +{m.toolsOn.length} opt-in
+                    </span>
+                  )}
                 </div>
                 {m.description && (
                   <p className="mt-0.5 text-xs text-fg-muted">{m.description}</p>
@@ -158,6 +163,7 @@ function ModeEditor({
   const [description, setDescription] = useState(mode?.description ?? "");
   const [instructions, setInstructions] = useState(mode?.instructions ?? "");
   const [toolsOff, setToolsOff] = useState<string[]>(mode?.toolsOff ?? []);
+  const [toolsOn, setToolsOn] = useState<string[]>(mode?.toolsOn ?? []);
   const [provider, setProvider] = useState(mode?.provider ?? "");
   const [model, setModel] = useState(mode?.model ?? "");
   const [thinkingLevel, setThinkingLevel] = useState(mode?.thinkingLevel ?? "");
@@ -172,6 +178,12 @@ function ModeEditor({
     );
   };
 
+  const toggleOn = (toolName: string) => {
+    setToolsOn((prev) =>
+      prev.includes(toolName) ? prev.filter((x) => x !== toolName) : [...prev, toolName],
+    );
+  };
+
   const submit = async () => {
     if (!name.trim() || saving) return;
     setSaving(true);
@@ -182,6 +194,7 @@ function ModeEditor({
         description: description.trim(),
         instructions,
         toolsOff,
+        toolsOn,
         provider: provider.trim() || null,
         model: model.trim() || null,
         thinkingLevel: thinkingLevel.trim() || null,
@@ -252,26 +265,59 @@ function ModeEditor({
       <div>
         <p className="text-xs text-fg-muted">Tools disabled in this mode</p>
         <div className="mt-1.5 flex flex-wrap gap-1.5">
-          {tools.map((t) => {
-            const disabled = toolsOff.includes(t.name);
-            return (
-              <button
-                key={t.name}
-                type="button"
-                onClick={() => toggleOff(t.name)}
-                title={t.description}
-                className={`rounded-lg border px-2.5 py-1 font-mono text-[11px] transition ${
-                  disabled
-                    ? "border-warn/40 bg-warn/15 text-warn line-through"
-                    : "border-line bg-raised/50 text-fg-muted hover:text-fg"
-                }`}
-              >
-                {t.name}
-              </button>
-            );
-          })}
+          {tools
+            .filter((t) => t.group !== "Semantic")
+            .map((t) => {
+              const disabled = toolsOff.includes(t.name);
+              return (
+                <button
+                  key={t.name}
+                  type="button"
+                  onClick={() => toggleOff(t.name)}
+                  title={t.description}
+                  className={`rounded-lg border px-2.5 py-1 font-mono text-[11px] transition ${
+                    disabled
+                      ? "border-warn/40 bg-warn/15 text-warn line-through"
+                      : "border-line bg-raised/50 text-fg-muted hover:text-fg"
+                  }`}
+                >
+                  {t.name}
+                </button>
+              );
+            })}
         </div>
       </div>
+
+      {tools.some((t) => t.group === "Semantic") && (
+        <div>
+          <p className="text-xs text-fg-muted">
+            Opt-in Semantic vector-space tools enabled in this mode
+          </p>
+          <div className="mt-1.5 flex flex-wrap gap-1.5">
+            {tools
+              .filter((t) => t.group === "Semantic")
+              .map((t) => {
+                const enabled = toolsOn.includes(t.name);
+                return (
+                  <button
+                    key={t.name}
+                    type="button"
+                    onClick={() => toggleOn(t.name)}
+                    title={t.description}
+                    className={`rounded-lg border px-2.5 py-1 font-mono text-[11px] transition ${
+                      enabled
+                        ? "border-accent/50 bg-accent/15 text-accent"
+                        : "border-line bg-raised/50 text-fg-faint hover:text-fg"
+                    }`}
+                  >
+                    {enabled ? "+ " : ""}
+                    {t.name}
+                  </button>
+                );
+              })}
+          </div>
+        </div>
+      )}
 
       <div className="grid gap-3 sm:grid-cols-3">
         <label className="block text-xs text-fg-muted">

@@ -123,6 +123,13 @@ _MEDIA_TOOL_SET = frozenset({
     "show_image",
     "show_video",
 })
+_SEMANTIC_TOOL_SET = frozenset({
+    "semantic_map",
+    "semantic_search",
+    "semantic_navigate",
+    "semantic_expand",
+    "semantic_recall",
+})
 
 
 def agent_context_files(agent_home_dir: Optional[str], role: Optional[str] = None) -> list[str]:
@@ -281,6 +288,27 @@ def _pi_args(
                     for t in sorted(_MEDIA_TOOL_SET):
                         if t not in excluded_set:
                             enabled_modifiers.append(f"+{t}")
+            raw_sem_tools = opts.get("semanticTools")
+            semantic_compact_on = bool(opts.get("semanticCompactEnabled"))
+            if isinstance(raw_sem_tools, (list, tuple, set)):
+                active_sem_tools = [
+                    t for t in sorted(set(str(x) for x in raw_sem_tools) & _SEMANTIC_TOOL_SET)
+                    if t not in excluded_set
+                ]
+            else:
+                semantic_tools_on = bool(opts.get("semanticToolsEnabled"))
+                if semantic_tools_on:
+                    active_sem_tools = [t for t in sorted(_SEMANTIC_TOOL_SET) if t not in excluded_set]
+                elif semantic_compact_on and "semantic_recall" not in excluded_set:
+                    active_sem_tools = ["semantic_recall"]
+                else:
+                    active_sem_tools = []
+            if active_sem_tools or semantic_compact_on:
+                ext = os.path.join(_PI_EXTENSIONS_DIR, "semantic.mjs")
+                if os.path.isfile(ext):
+                    ext_args.extend(["-e", ext])
+                    for t in active_sem_tools:
+                        enabled_modifiers.append(f"+{t}")
             if enabled_modifiers:
                 args.extend(["--tools", ",".join(enabled_modifiers)])
             if excluded:
@@ -367,6 +395,29 @@ def _pi_env(opts: Optional[dict] = None) -> dict:
         else:
             env.pop("PYTHAGORAS_SANDBOX_WHO", None)
             env.pop("PYTHAGORAS_SANDBOX_PI_MODULE", None)
+        raw_sem_tools = opts.get("semanticTools")
+        if isinstance(raw_sem_tools, (list, tuple, set)):
+            excluded_set = set(excluded)
+            active_sem_tools = [
+                t for t in sorted(set(str(x) for x in raw_sem_tools) & _SEMANTIC_TOOL_SET)
+                if t not in excluded_set
+            ]
+            if active_sem_tools:
+                env["PYTHAGORAS_SEMANTIC_TOOL_LIST"] = ",".join(active_sem_tools)
+                env["PYTHAGORAS_SEMANTIC_TOOLS"] = "1"
+            else:
+                env.pop("PYTHAGORAS_SEMANTIC_TOOL_LIST", None)
+                env.pop("PYTHAGORAS_SEMANTIC_TOOLS", None)
+        else:
+            env.pop("PYTHAGORAS_SEMANTIC_TOOL_LIST", None)
+            if opts.get("semanticToolsEnabled"):
+                env["PYTHAGORAS_SEMANTIC_TOOLS"] = "1"
+            else:
+                env.pop("PYTHAGORAS_SEMANTIC_TOOLS", None)
+        if opts.get("semanticCompactEnabled"):
+            env["PYTHAGORAS_SEMANTIC_COMPACT"] = "1"
+        else:
+            env.pop("PYTHAGORAS_SEMANTIC_COMPACT", None)
     return env
 
 

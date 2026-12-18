@@ -441,9 +441,10 @@ class SessionManager:
         from .agents import resolve_session_agent
         from .api_agents import INTERNAL_TOKEN
         from .api_mcp import has_deferred_mcp_servers
-        from .chat_modes import effective_excluded_tools, get_mode
-        from .executors import build_host_launch_spec, has_real_gemini_key, has_real_openrouter_key
+        from .chat_modes import effective_excluded_tools, enabled_opt_in_tools, get_mode
+        from .executors import _SEMANTIC_TOOL_SET, build_host_launch_spec, has_real_gemini_key, has_real_openrouter_key
         from .sandbox import identity_of, prepare_folder, project_skill_paths, resolve_pi_module_path, sandbox_on
+        from .semantic import get_semantic_config
         from .subagents import subagents
         from .tool_lazy import build_lean_skills_prompt, get_lean_context
 
@@ -470,6 +471,21 @@ class SessionManager:
             temp_note = f"\n\nPreferred response temperature: {mode_entry['temperature']}."
             mode_instructions = (mode_instructions + temp_note).strip()
         exclude_tools = effective_excluded_tools(session)
+        mode_id = (mode_entry or {}).get("id") or "standard"
+        sem_cfg = get_semantic_config()
+        compact_all = bool(sem_cfg.get("semanticCompactionAllModes"))
+        enabled_semantic_tools = (
+            sorted(
+                set(enabled_opt_in_tools(session, semantic_compaction_all_modes=compact_all))
+                & _SEMANTIC_TOOL_SET
+            )
+            if session_kind in ("task", "agent", "routine")
+            else []
+        )
+        semantic_tools_enabled = bool(enabled_semantic_tools)
+        semantic_compact_enabled = session_kind in ("task", "agent", "routine") and (
+            mode_id == "semantic" or compact_all
+        )
         lean_enabled = get_lean_context()
         lean_skills_prompt = build_lean_skills_prompt()[0] if lean_enabled else ""
         tool_search_enabled = has_deferred_mcp_servers()
@@ -513,6 +529,9 @@ class SessionManager:
             "kanbanEnabled": session_kind in ("task", "agent", "routine"),
             "docsEnabled": session_kind in ("task", "agent", "routine"),
             "mediaEnabled": session_kind in ("task", "agent", "routine"),
+            "semanticTools": enabled_semantic_tools,
+            "semanticToolsEnabled": semantic_tools_enabled,
+            "semanticCompactEnabled": semantic_compact_enabled,
             "provider": provider,
             "model": model,
             "thinkingLevel": session.get("thinking_level") or settings.get("thinkingLevel"),
