@@ -20,10 +20,11 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
-from .agent import resolve_channel_session, scope_key
+from .agent import resolve_channel_session, scope_key, unscope_key
 from .agents import DEFAULT_AGENT, channel_agent_home
 from .channel_loader import load_channels
 from .db import (
+    _db_lock,
     _row,
     _rows,
     add_grant,
@@ -32,6 +33,7 @@ from .db import (
     find_channel_session,
     get_db,
     get_default_report_to,
+    get_session,
     list_tool_rules,
     record_audit,
     take_deliveries,
@@ -49,7 +51,7 @@ from .people import (
     seen,
     sender_framing,
 )
-from .questions import read_answer, record_answer
+from .questions import ask_question, read_answer, record_answer
 from .session_manager import sessions, strip_thinking_markers
 
 MAX_LOG = 50
@@ -166,14 +168,51 @@ const { pathToFileURL } = require("node:url");
 const readline = require("node:readline");
 
 const entry = process.argv[1];
-const config = JSON.parse(process.argv[2] || "{}");
 const ac = new AbortController();
 let handle = null;
 let seq = 0;
+let initialized = false;
 const pendingAsk = new Map();
 
 function emit(obj) {
   process.stdout.write(JSON.stringify(obj) + "\n");
+}
+
+async function boot(config) {
+  try {
+    const mod = await import(pathToFileURL(entry).href);
+    const start = mod.start ?? mod.default?.start;
+    if (typeof start !== "function") throw new Error("No start() export");
+    handle = await start({
+      config: config && typeof config === "object" ? config : {},
+      signal: ac.signal,
+      log: (text) => emit({ type: "log", text: String(text) }),
+      ask: (text, meta = {}) => new Promise((resolve, reject) => {
+        const id = "a" + (++seq);
+        const onReply = typeof meta.onReply === "function" ? meta.onReply : null;
+        pendingAsk.set(id, { resolve, reject, onReply });
+        emit({
+          type: "ask",
+          id,
+          text: String(text ?? ""),
+          meta: {
+            session: meta.session,
+            title: meta.title,
+            from: meta.from,
+            hasOnReply: Boolean(onReply),
+          },
+        });
+      }),
+    });
+    emit({
+      type: "started",
+      canSend: Boolean(handle && typeof handle.send === "function"),
+      canPrompt: Boolean(handle && typeof handle.prompt === "function"),
+    });
+  } catch (e) {
+    emit({ type: "start_error", error: String(e?.message || e) });
+    process.exit(1);
+  }
 }
 
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -181,7 +220,11 @@ rl.on("line", async (line) => {
   if (!line.trim()) return;
   let msg;
   try { msg = JSON.parse(line); } catch { return; }
-  if (msg.type === "ask_result") {
+  if (msg.type === "init") {
+    if (initialized) return;
+    initialized = true;
+    void boot(msg.config);
+  } else if (msg.type === "ask_result") {
     const p = pendingAsk.get(msg.id);
     if (!p) return;
     pendingAsk.delete(msg.id);
@@ -217,43 +260,6 @@ rl.on("line", async (line) => {
     process.exit(0);
   }
 });
-
-(async () => {
-  try {
-    const mod = await import(pathToFileURL(entry).href);
-    const start = mod.start ?? mod.default?.start;
-    if (typeof start !== "function") throw new Error("No start() export");
-    handle = await start({
-      config,
-      signal: ac.signal,
-      log: (text) => emit({ type: "log", text: String(text) }),
-      ask: (text, meta = {}) => new Promise((resolve, reject) => {
-        const id = "a" + (++seq);
-        const onReply = typeof meta.onReply === "function" ? meta.onReply : null;
-        pendingAsk.set(id, { resolve, reject, onReply });
-        emit({
-          type: "ask",
-          id,
-          text: String(text ?? ""),
-          meta: {
-            session: meta.session,
-            title: meta.title,
-            from: meta.from,
-            hasOnReply: Boolean(onReply),
-          },
-        });
-      }),
-    });
-    emit({
-      type: "started",
-      canSend: Boolean(handle && typeof handle.send === "function"),
-      canPrompt: Boolean(handle && typeof handle.prompt === "function"),
-    });
-  } catch (e) {
-    emit({ type: "start_error", error: String(e?.message || e) });
-    process.exit(1);
-  }
-})();
 """
 
 
@@ -279,7 +285,7 @@ class _NodeChannelHandle:
         self.can_prompt = False
 
         self._proc = subprocess.Popen(
-            ["node", "-e", _NODE_CHANNEL_BRIDGE, entry, json.dumps(config)],
+            ["node", "-e", _NODE_CHANNEL_BRIDGE, entry],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -288,6 +294,7 @@ class _NodeChannelHandle:
         )
         threading.Thread(target=self._read_stdout, daemon=True).start()
         threading.Thread(target=self._read_stderr, daemon=True).start()
+        self._emit({"type": "init", "config": config})
 
         if not self._started.wait(20):
             self.stop()
@@ -402,10 +409,11 @@ class ChannelSupervisor:
         self._lock = threading.RLock()
         self._sync_lock = threading.Lock()
         self._running: dict[str, dict[str, Any]] = {}
-        self._pending_ui: dict[str, dict[str, Any]] = {}
+        self._pending_ui: dict[str, dict[str, dict[str, Any]]] = {}
 
     def _rows(self) -> list[dict[str, Any]]:
-        return _rows(get_db().execute("SELECT * FROM channels"))
+        with _db_lock:
+            return _rows(get_db().execute("SELECT * FROM channels"))
 
     def status(self, channel_id: str) -> dict[str, Any]:
         with self._lock:
@@ -546,6 +554,73 @@ class ChannelSupervisor:
             add_note(session["id"], text)
         return "sent"
 
+    def ask_primary(
+        self,
+        session_id: str,
+        question: str,
+        *,
+        action_tool: Optional[str] = None,
+        action: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Escalate a colleague's request to the primary user for approval."""
+        session = get_session(session_id)
+        if not session:
+            raise ValueError(f"Unknown session {session_id}")
+        channel_slug = session.get("channel_slug") or ""
+        channel_key = unscope_key(channel_slug, session.get("channel_key") or "")
+        if not channel_slug or not channel_key:
+            raise ValueError("ask_primary requires a channel session")
+        to = get_default_report_to()
+        if not to:
+            raise RuntimeError("No report-to channel configured for primary user")
+
+        pkey = session.get("last_person_key") or ""
+        person = get_person(pkey) if pkey else None
+        pname = (person.get("name") if person else "") or "Someone"
+        q_row = ask_question(
+            session_id=session_id,
+            person_key=pkey,
+            person_name=pname,
+            channel_slug=channel_slug,
+            channel_key=channel_key,
+            question=question.strip(),
+            action_tool=action_tool,
+            action=action,
+        )
+        qid = q_row["id"]
+        lines = [
+            f"{pname} is asking (via {channel_slug}):",
+            "",
+            q_row["question"],
+        ]
+        options: Optional[list[dict[str, str]]] = None
+        if q_row.get("action"):
+            lines.extend([
+                "",
+                f"It wants to run, exactly once ({q_row.get('action_tool') or 'bash'}):",
+                "",
+                f"    {q_row['action']}",
+                "",
+                f"Reply `#{qid} approve`, `#{qid} always`, or `#{qid} no`.",
+            ])
+            options = [
+                {"label": "Approve once", "reply": f"#{qid} approve"},
+                {"label": "Always allow", "reply": f"#{qid} always"},
+                {"label": "Deny", "reply": f"#{qid} no"},
+            ]
+        else:
+            lines.extend(["", f"Reply with `#{qid} <your answer>`."])
+        how = self.send(to["channel"], to["target"], "\n".join(lines), options=options)
+        record_audit({
+            "kind": "asked",
+            "tool": q_row.get("action_tool") or "",
+            "subject": q_row.get("action") or q_row["question"][:200],
+            "reason": f"Escalated to {primary_name()} for {pname}",
+            "personKey": pkey or None,
+            "sessionId": session_id,
+        })
+        return {"question": q_row, "delivery": how}
+
     def _resume(self, session_id: str, question: dict[str, Any], answer: str, approves: bool) -> None:
         who = primary_name()
         if approves and question.get("action"):
@@ -573,7 +648,8 @@ class ChannelSupervisor:
         try:
             reply = strip_thinking_markers(sessions.ask(session_id, prompt) or "")
             if reply:
-                self.send(question["channel_slug"], question["channel_key"], reply)
+                target_key = unscope_key(question["channel_slug"], question["channel_key"])
+                self.send(question["channel_slug"], target_key, reply)
         except Exception as e:
             print(f"[portal] could not resume {session_id}: {e}")
 
@@ -595,8 +671,23 @@ class ChannelSupervisor:
             pass
 
     def _stop_channel(self, channel_id: str) -> None:
+        stale_ui: list[tuple[str, str]] = []
         with self._lock:
             live = self._running.pop(channel_id, None)
+            for sid in list(self._pending_ui.keys()):
+                bucket = self._pending_ui[sid]
+                for req_id in [
+                    rid for rid, item in bucket.items() if item.get("channel_id") == channel_id
+                ]:
+                    bucket.pop(req_id, None)
+                    stale_ui.append((sid, req_id))
+                if not bucket:
+                    self._pending_ui.pop(sid, None)
+        for sid, req_id in stale_ui:
+            try:
+                sessions.respond_ui(sid, req_id, {"cancelled": True})
+            except Exception:
+                pass
         if not live:
             return
         try:
@@ -608,7 +699,8 @@ class ChannelSupervisor:
             print(f"[channel {live['slug']}] stop failed: {e}")
 
     def _ask(self, channel_id: str, text: str, meta: dict[str, Any]) -> str:
-        row = _row(get_db().execute("SELECT * FROM channels WHERE id = ?", (channel_id,)))
+        with _db_lock:
+            row = _row(get_db().execute("SELECT * FROM channels WHERE id = ?", (channel_id,)))
         if not row:
             raise RuntimeError("This channel has been removed")
 
@@ -640,7 +732,8 @@ class ChannelSupervisor:
                 answer = pending["answer"]
                 approves = pending["approves"]
                 always = pending["always"]
-                asking = find_channel_session(scope_key(question["channel_slug"], question["channel_key"]))
+                target_key = unscope_key(question["channel_slug"], question["channel_key"])
+                asking = find_channel_session(scope_key(question["channel_slug"], target_key))
                 if approves and question.get("action") and asking:
                     add_grant(nanoid(10), asking["id"], question.get("action_tool") or "bash", question["action"])
                 if always and question.get("action"):
@@ -661,7 +754,7 @@ class ChannelSupervisor:
                     )
                     how = self.send(
                         question["channel_slug"],
-                        question["channel_key"],
+                        target_key,
                         f"{primary_name()} says: {answer}{suffix}",
                     )
                 except Exception as e:
@@ -721,21 +814,28 @@ class ChannelSupervisor:
         if person and has_primary():
             settled = lower(session["role"], person["role"])
             if settled != session["role"]:
-                get_db().execute("UPDATE sessions SET role = ? WHERE id = ?", (settled, session["id"]))
+                with _db_lock:
+                    get_db().execute("UPDATE sessions SET role = ? WHERE id = ?", (settled, session["id"]))
                 sessions.shutdown_session(session["id"])
             sessions.set_speaker(session["id"], person)
-            get_db().execute(
-                "UPDATE sessions SET last_person_key = ? WHERE id = ?",
-                (person["key"], session["id"]),
-            )
+            with _db_lock:
+                get_db().execute(
+                    "UPDATE sessions SET last_person_key = ? WHERE id = ?",
+                    (person["key"], session["id"]),
+                )
 
         with self._lock:
-            open_ui = self._pending_ui.get(session["id"])
+            bucket = self._pending_ui.get(session["id"])
+            open_ui = next(iter(bucket.values()), None) if bucket else None
 
         if _is_interrupt(text):
             if open_ui:
                 with self._lock:
-                    self._pending_ui.pop(session["id"], None)
+                    bucket = self._pending_ui.get(session["id"])
+                    if bucket:
+                        bucket.pop(open_ui["id"], None)
+                        if not bucket:
+                            self._pending_ui.pop(session["id"], None)
                 sessions.respond_ui(session["id"], open_ui["id"], {"cancelled": True})
                 return "Cancelled."
             if not sessions.is_busy(session["id"]):
@@ -745,7 +845,11 @@ class ChannelSupervisor:
 
         if open_ui:
             with self._lock:
-                self._pending_ui.pop(session["id"], None)
+                bucket = self._pending_ui.get(session["id"])
+                if bucket:
+                    bucket.pop(open_ui["id"], None)
+                    if not bucket:
+                        self._pending_ui.pop(session["id"], None)
             answer = interpret_answer(open_ui, text)
             if not sessions.respond_ui(session["id"], open_ui["id"], answer or {"cancelled": True}):
                 return "That question had already expired."
@@ -760,11 +864,32 @@ class ChannelSupervisor:
         if owed and package_reply:
             package_reply("\n\n".join(owed))
 
+        def _register_pending_ui(request: dict[str, Any]) -> None:
+            with self._lock:
+                bucket = self._pending_ui.setdefault(session["id"], {})
+                bucket[request["id"]] = {
+                    "id": request["id"],
+                    "method": request.get("method"),
+                    "options": request.get("options"),
+                    "channel_id": row["id"],
+                }
+
         def on_ui(request: dict[str, Any]) -> None:
             if request.get("cancelled"):
+                req_id = request.get("id")
+                removed = None
                 with self._lock:
-                    self._pending_ui.pop(session["id"], None)
-                if package_reply:
+                    bucket = self._pending_ui.get(session["id"])
+                    if bucket:
+                        if req_id is not None:
+                            removed = bucket.pop(req_id, None)
+                        else:
+                            first_key = next(iter(bucket), None)
+                            if first_key is not None:
+                                removed = bucket.pop(first_key, None)
+                        if not bucket:
+                            self._pending_ui.pop(session["id"], None)
+                if removed is not None and package_reply:
                     package_reply("That question timed out.")
                 return
             question_text = describe_ui(request)
@@ -790,22 +915,12 @@ class ChannelSupervisor:
                             return
                     except Exception:
                         pass
-                    with self._lock:
-                        self._pending_ui[session["id"]] = {
-                            "id": request["id"],
-                            "method": request.get("method"),
-                            "options": request.get("options"),
-                        }
+                    _register_pending_ui(request)
                     package_reply(question_text)
 
                 threading.Thread(target=run_native, daemon=True).start()
                 return
-            with self._lock:
-                self._pending_ui[session["id"]] = {
-                    "id": request["id"],
-                    "method": request.get("method"),
-                    "options": request.get("options"),
-                }
+            _register_pending_ui(request)
             package_reply(question_text)
 
         prompt_text = with_instructions(text, row.get("instructions") or "", person, take_notes(session["id"]))
@@ -836,6 +951,17 @@ class ChannelSupervisor:
             ids = list(self._running.keys())
         for cid in ids:
             self._stop_channel(cid)
+        stale_ui: list[tuple[str, str]] = []
+        with self._lock:
+            for sid, bucket in self._pending_ui.items():
+                for req_id in bucket:
+                    stale_ui.append((sid, req_id))
+            self._pending_ui.clear()
+        for sid, req_id in stale_ui:
+            try:
+                sessions.respond_ui(sid, req_id, {"cancelled": True})
+            except Exception:
+                pass
 
 
 channel_supervisor = ChannelSupervisor()

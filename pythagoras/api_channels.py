@@ -20,9 +20,10 @@ from .channel_loader import (
     remove_channel_package,
 )
 from .channel_supervisor import channel_supervisor
-from .db import _row, _rows, count_channel_sessions, get_db
+from .db import _db_lock, _row, _rows, count_channel_sessions, delete_sessions, get_db
 from .httpd import App, error_response
 from .live_events import nanoid
+from .questions import pending_questions
 from .slug import is_valid_slug, slugify
 
 
@@ -266,18 +267,50 @@ def channels_routes(app: App) -> None:
 
         count = count_channel_sessions(row["slug"])
         deleted = 0
-        if req.query.get("sessions") == "delete":
-            ids = _rows(
-                get_db().execute("SELECT id FROM sessions WHERE channel_slug = ?", (row["slug"],))
-            )
-            for s in ids:
-                get_db().execute("DELETE FROM events WHERE session_id = ?", (s["id"],))
-                get_db().execute("DELETE FROM sessions WHERE id = ?", (s["id"],))
-            deleted = len(ids)
+        with _db_lock:
+            d = get_db()
+            if req.query.get("sessions") == "delete":
+                ids = [
+                    s["id"]
+                    for s in _rows(
+                        d.execute("SELECT id FROM sessions WHERE channel_slug = ?", (row["slug"],))
+                    )
+                ]
+                deleted_ids = delete_sessions(ids)
+                for sid in deleted_ids:
+                    d.execute("DELETE FROM notes WHERE session_id = ?", (sid,))
+                    d.execute("DELETE FROM questions WHERE session_id = ?", (sid,))
+                d.execute("DELETE FROM questions WHERE channel_slug = ?", (row["slug"],))
+                deleted = len(ids)
 
-        get_db().execute("DELETE FROM channels WHERE id = ?", (row["id"],))
+            d.execute("DELETE FROM channels WHERE id = ?", (row["id"],))
         _sync_async()
         return {"ok": True, "slug": row["slug"], "stranded": 0 if deleted else count, "deleted": deleted}
+
+    @app.get("/api/channels/questions")
+    def channel_questions_get(req):
+        return {"questions": pending_questions()}
+
+    @app.post("/api/channels/questions")
+    def channel_questions_post(req):
+        body = req.json or {}
+        session_id = body.get("sessionId")
+        question = body.get("question")
+        if not isinstance(session_id, str) or not session_id.strip():
+            return error_response(400, "sessionId required")
+        if not isinstance(question, str) or not question.strip():
+            return error_response(400, "question required")
+        try:
+            return channel_supervisor.ask_primary(
+                session_id.strip(),
+                question.strip(),
+                action_tool=body.get("actionTool") if isinstance(body.get("actionTool"), str) else None,
+                action=body.get("action") if isinstance(body.get("action"), str) else None,
+            )
+        except ValueError as e:
+            return error_response(400, str(e))
+        except Exception as e:
+            return error_response(500, str(e))
 
     @app.post("/api/channel-packages")
     def channel_packages_post(req):

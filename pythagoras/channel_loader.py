@@ -232,17 +232,37 @@ def install_channel_package(spec: str) -> str:
     return (proc.stdout or proc.stderr or "").strip()
 
 
+def _in_package_json(directory: str, package_name: str) -> bool:
+    pkg_file = os.path.join(directory, "package.json")
+    if not os.path.isfile(pkg_file):
+        return False
+    try:
+        with open(pkg_file, encoding="utf8") as f:
+            meta = json.load(f)
+    except Exception:
+        return True
+    if not isinstance(meta, dict):
+        return False
+    for section in ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies"):
+        deps = meta.get(section)
+        if isinstance(deps, dict) and package_name in deps:
+            return True
+    return False
+
+
 def remove_channel_package(package_name: str) -> None:
     if not _PKG_NAME_RE.match(package_name):
         raise ValueError("Invalid package name")
     directory = channels_dir()
-    subprocess.run(
+    proc = subprocess.run(
         ["npm", "remove", package_name],
         cwd=directory,
         capture_output=True,
         text=True,
         timeout=120,
     )
+    if proc.returncode != 0 and _in_package_json(directory, package_name):
+        raise RuntimeError((proc.stderr or proc.stdout or f"npm remove {package_name} failed").strip())
     node_modules = os.path.abspath(os.path.join(directory, "node_modules"))
     target = os.path.abspath(os.path.join(node_modules, package_name))
     if target.startswith(node_modules + os.sep) and os.path.exists(target):
