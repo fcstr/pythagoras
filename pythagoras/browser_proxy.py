@@ -19,9 +19,10 @@ import os
 import ssl
 import threading
 
+from .auth import _has_valid_bearer, _origin_matches_host, auth_required, require_auth
 from .browser_frames import viewer_connected, viewer_disconnected
 from .browser_service import config
-from .httpd import HANDLED, App
+from .httpd import HANDLED, App, Request, error_response
 
 UPSTREAM_HOST = os.environ.get("BROWSER_HOST", "127.0.0.1")
 PREFIX = "/browser-ui"
@@ -52,6 +53,10 @@ def mount_browser_proxy(app: App) -> None:
     """
 
     def proxy(req):
+        auth_err = require_auth(req)
+        if auth_err is not None:
+            return auth_err
+
         import http.client
 
         path = _upstream_path(req.handler.path)  # raw path, query included
@@ -109,6 +114,15 @@ def _upgrade(handler) -> None:
     """The stream half, which needs the server rather than the app. The router
     never sees an upgrade, so without this the page loads and then sits blank.
     """
+    req = Request(handler, {}, b"")
+    auth_err = require_auth(req)
+    if auth_err is not None:
+        handler._send(auth_err)
+        return
+    if auth_required() and not _has_valid_bearer(req) and not _origin_matches_host(req):
+        handler._send(error_response(403, "Origin mismatch"))
+        return
+
     import http.client
 
     socket = handler.connection

@@ -16,7 +16,7 @@ import subprocess
 
 from .executors import resolve_pi_bin
 from .httpd import App, error_response
-from .pi_settings import pi_settings_path
+from .pi_settings import pi_settings_path, write_pi_settings_raw
 
 
 def _pi(args: list[str]) -> tuple[str, str]:
@@ -107,11 +107,8 @@ def packages_routes(app: App) -> None:
             json.loads(content)
         except ValueError as error:
             return error_response(400, f"Not valid JSON: {error}")
-        file = pi_settings_path()
         try:
-            os.makedirs(os.path.dirname(file), exist_ok=True)
-            with open(file, "w", encoding="utf8") as handle:
-                handle.write(content)
+            file = write_pi_settings_raw(content)
             return {"ok": True, "path": file, "note": "Applies to newly started sessions"}
         except OSError as error:
             return error_response(500, str(error))

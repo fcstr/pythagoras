@@ -65,13 +65,13 @@ jobs:
         run: |
           trap 'docker logs pythagoras-smoke || true; docker rm -f pythagoras-smoke >/dev/null 2>&1 || true' EXIT
           docker run -d --name pythagoras-smoke \
-            -p 127.0.0.1:3000:3000 \
+            -p 127.0.0.1:4100:4100 \
             -e PORTAL_PASSWORD=ci-smoke-password \
             -e PORTAL_SECRET=ci-smoke-secret-0123456789abcdef \
             pythagoras:smoke
           docker exec pythagoras-smoke which pi uv uvx python3 git
           for i in $(seq 1 30); do
-            if body=$(curl -fsS http://127.0.0.1:3000/api/auth/status 2>/dev/null); then
+            if body=$(curl -fsS http://127.0.0.1:4100/api/auth/status 2>/dev/null); then
               echo "$body" | python3 -c 'import json, sys; assert json.load(sys.stdin).get("authRequired") is True'
               break
             fi
@@ -81,7 +81,7 @@ jobs:
             fi
             sleep 1
           done
-          curl -fsS http://127.0.0.1:3000/ | grep -qi '<!doctype html'
+          curl -fsS http://127.0.0.1:4100/ | grep -qi '<!doctype html'
       - name: Log in to GitHub Container Registry
         if: github.event_name != 'pull_request'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0

@@ -655,10 +655,11 @@ def find_channel_session(key: str) -> Optional[dict]:
 
 
 def find_routine_session(slug: str) -> Optional[dict]:
-    """The session a routine owns, if it has run before."""
+    """The most recent session a routine owns, if it has run before."""
     with _db_lock:
         return _row(get_db().execute(
-            "SELECT * FROM sessions WHERE routine_slug = ? AND kind = 'routine' ORDER BY created_at ASC",
+            "SELECT * FROM sessions WHERE routine_slug = ? AND kind = 'routine' "
+            "ORDER BY created_at DESC, rowid DESC LIMIT 1",
             (slug,),
         ))
 
@@ -737,6 +738,8 @@ def delete_sessions(session_ids: list[str]) -> list[str]:
                 d.execute("DELETE FROM events WHERE session_id = ?", (sid,))
                 d.execute("DELETE FROM trusted_results WHERE session_id = ?", (sid,))
                 d.execute("DELETE FROM grants WHERE session_id = ?", (sid,))
+                d.execute("DELETE FROM notes WHERE session_id = ?", (sid,))
+                d.execute("DELETE FROM questions WHERE session_id = ?", (sid,))
                 d.execute("DELETE FROM kanban_session_boards WHERE session_id = ?", (sid,))
                 d.execute("UPDATE kanban_cards SET session_id = NULL WHERE session_id = ?", (sid,))
                 d.execute("DELETE FROM sessions WHERE id = ?", (sid,))

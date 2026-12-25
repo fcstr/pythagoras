@@ -44,17 +44,26 @@ def builtin_skills_dir() -> Optional[str]:
 
 
 def _is_editable(file_path: str) -> bool:
-    root = skills_root()
-    resolved = os.path.abspath(file_path)
+    root = os.path.realpath(skills_root())
+    resolved = os.path.realpath(file_path)
     return resolved.startswith(root + os.sep)
 
 
 def _safe_skill_dir(name: str) -> Optional[str]:
     """Confine a user-supplied skill directory name strictly under skills_root()."""
-    if not isinstance(name, str) or not name or "/" in name or "\\" in name or name in (".", ".."):
+    if (
+        not isinstance(name, str)
+        or not name
+        or "/" in name
+        or "\\" in name
+        or "\x00" in name
+        or name in (".", "..")
+        or os.path.isabs(name)
+        or bool(os.path.splitdrive(name)[0])
+    ):
         return None
-    root = skills_root()
-    target = os.path.abspath(os.path.join(root, name))
+    root = os.path.realpath(skills_root())
+    target = os.path.realpath(os.path.join(root, name))
     if not target.startswith(root + os.sep):
         return None
     return target
@@ -442,8 +451,8 @@ def skills_routes(app: App) -> None:
                 return {"ok": True}
             if not found["editable"]:
                 return error_response(400, "That skill belongs to a package; remove the package")
-            target_dir = os.path.dirname(os.path.abspath(found["file"]))
-            root = skills_root()
+            target_dir = os.path.dirname(os.path.realpath(found["file"]))
+            root = os.path.realpath(skills_root())
             if not target_dir.startswith(root + os.sep):
                 return error_response(400, "Invalid skill path")
             shutil.rmtree(target_dir, ignore_errors=True)

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import math
 import os
 from typing import Any
 
@@ -35,7 +36,45 @@ from .semantic import (
 
 def _check_internal(req) -> bool:
     got = (req.headers.get("x-pythagoras-internal") or "").strip()
-    return bool(got) and hmac.compare_digest(got, INTERNAL_TOKEN)
+    return bool(got) and hmac.compare_digest(
+        got.encode("utf-8"), INTERNAL_TOKEN.encode("utf-8")
+    )
+
+
+def _parse_int(
+    value: Any,
+    default: int | None,
+    name: str,
+    *,
+    fallback_on_falsy: bool = True,
+) -> int | None:
+    if value is None:
+        return default
+    if fallback_on_falsy and value == "":
+        return default
+    if isinstance(value, bool):
+        raise SemanticError(f"Invalid '{name}' parameter", 400)
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        raise SemanticError(f"Invalid '{name}' parameter", 400)
+    if fallback_on_falsy and not parsed and default is not None:
+        return default
+    return parsed
+
+
+def _parse_float(value: Any, default: float, name: str) -> float:
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool):
+        raise SemanticError(f"Invalid '{name}' parameter", 400)
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        raise SemanticError(f"Invalid '{name}' parameter", 400)
+    if not math.isfinite(parsed):
+        raise SemanticError(f"Invalid '{name}' parameter", 400)
+    return parsed
 
 
 def _resolve_workspace(raw: Any) -> str:
@@ -88,7 +127,7 @@ def internal_semantic_routes(app: App) -> None:
                 return semantic_map(
                     workspace,
                     session_id=session_id,
-                    clusters=int(body.get("clusters") or 8),
+                    clusters=_parse_int(body.get("clusters"), 8, "clusters"),
                     include_memory=bool(body.get("includeMemory", True)),
                     include_projection=False,
                 )
@@ -98,7 +137,7 @@ def internal_semantic_routes(app: App) -> None:
                     str(body.get("query") or ""),
                     session_id=session_id,
                     kind=(str(body["kind"]).strip() if body.get("kind") else None),
-                    limit=int(body.get("limit") or 10),
+                    limit=_parse_int(body.get("limit"), 10, "limit"),
                     include_memory=bool(body.get("includeMemory", True)),
                 )
             if action == "navigate":
@@ -111,8 +150,8 @@ def internal_semantic_routes(app: App) -> None:
                     toward=(body.get("toward") if isinstance(body.get("toward"), list) else None),
                     away=(body.get("away") if isinstance(body.get("away"), list) else None),
                     relation=(str(body["relation"]).strip() if body.get("relation") else None),
-                    beta=float(body["beta"]) if body.get("beta") is not None else 0.65,
-                    limit=int(body.get("limit") or 10),
+                    beta=_parse_float(body.get("beta"), 0.65, "beta"),
+                    limit=_parse_int(body.get("limit"), 10, "limit"),
                 )
             if action == "expand":
                 raw_ids = body.get("nodeIds")
@@ -127,15 +166,17 @@ def internal_semantic_routes(app: App) -> None:
                     node_ids,
                     session_id=session_id,
                     level=str(body.get("level") or "full"),
-                    max_lines=int(body.get("maxLines") or 160),
-                    start_line=(int(body["startLine"]) if body.get("startLine") is not None else None),
+                    max_lines=_parse_int(body.get("maxLines"), 160, "maxLines"),
+                    start_line=_parse_int(
+                        body.get("startLine"), None, "startLine", fallback_on_falsy=False
+                    ),
                 )
             if action == "recall":
                 return semantic_recall(
                     session_id,
                     workspace,
                     query=str(body.get("query") or ""),
-                    limit=int(body.get("limit") or 8),
+                    limit=_parse_int(body.get("limit"), 8, "limit"),
                 )
             if action == "compact":
                 msgs = body.get("messages") if isinstance(body.get("messages"), list) else []
@@ -145,7 +186,7 @@ def internal_semantic_routes(app: App) -> None:
                     msgs,
                     previous_summary=str(body.get("previousSummary") or ""),
                     file_ops=(body.get("fileOps") if isinstance(body.get("fileOps"), dict) else None),
-                    tokens_before=int(body.get("tokensBefore") or 0),
+                    tokens_before=_parse_int(body.get("tokensBefore"), 0, "tokensBefore"),
                     custom_instructions=str(body.get("customInstructions") or ""),
                 )
             if action == "reindex":
@@ -202,9 +243,9 @@ def semantic_routes(app: App) -> None:
             return semantic_map(
                 ws,
                 session_id=(str(body.get("sessionId") or "").strip() or None),
-                clusters=int(body.get("clusters") or 8),
+                clusters=_parse_int(body.get("clusters"), 8, "clusters"),
                 include_memory=bool(body.get("includeMemory", True)),
-                max_points=int(body.get("maxPoints") or 360),
+                max_points=_parse_int(body.get("maxPoints"), 360, "maxPoints"),
             )
         except SemanticError as e:
             return error_response(e.status, str(e))
@@ -219,7 +260,7 @@ def semantic_routes(app: App) -> None:
                 str(body.get("query") or ""),
                 session_id=(str(body.get("sessionId") or "").strip() or None),
                 kind=(str(body["kind"]).strip() if body.get("kind") else None),
-                limit=int(body.get("limit") or 10),
+                limit=_parse_int(body.get("limit"), 10, "limit"),
                 include_memory=bool(body.get("includeMemory", True)),
             )
         except SemanticError as e:
@@ -239,8 +280,8 @@ def semantic_routes(app: App) -> None:
                 toward=(body.get("toward") if isinstance(body.get("toward"), list) else None),
                 away=(body.get("away") if isinstance(body.get("away"), list) else None),
                 relation=(str(body["relation"]).strip() if body.get("relation") else None),
-                beta=float(body["beta"]) if body.get("beta") is not None else 0.65,
-                limit=int(body.get("limit") or 10),
+                beta=_parse_float(body.get("beta"), 0.65, "beta"),
+                limit=_parse_int(body.get("limit"), 10, "limit"),
             )
         except SemanticError as e:
             return error_response(e.status, str(e))
@@ -259,8 +300,10 @@ def semantic_routes(app: App) -> None:
                 node_ids,
                 session_id=(str(body.get("sessionId") or "").strip() or None),
                 level=str(body.get("level") or "full"),
-                max_lines=int(body.get("maxLines") or 160),
-                start_line=(int(body["startLine"]) if body.get("startLine") is not None else None),
+                max_lines=_parse_int(body.get("maxLines"), 160, "maxLines"),
+                start_line=_parse_int(
+                    body.get("startLine"), None, "startLine", fallback_on_falsy=False
+                ),
             )
         except SemanticError as e:
             return error_response(e.status, str(e))
@@ -277,7 +320,7 @@ def semantic_routes(app: App) -> None:
                 sid,
                 ws,
                 query=str(body.get("query") or ""),
-                limit=int(body.get("limit") or 12),
+                limit=_parse_int(body.get("limit"), 12, "limit"),
             )
         except SemanticError as e:
             return error_response(e.status, str(e))

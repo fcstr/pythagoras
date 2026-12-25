@@ -7,7 +7,7 @@ a routine that runs a language model has no business firing every second.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, tzinfo
 from typing import Optional
 
 SHORTHANDS = {
@@ -140,13 +140,34 @@ def next_run(cron: Cron, from_: Optional[datetime] = None) -> Optional[datetime]
     return None
 
 
-def is_due(cron: Cron, now: datetime, since: Optional[datetime]) -> bool:
-    """Whether a routine that last ran at `since` is due at `now`."""
-    # Cron fields are wall-clock, so match in local time — Date methods in the
-    # TS are local too. The `since` comparison is absolute (both aware).
-    at = now.astimezone().replace(second=0, microsecond=0)
+def _wall_minute(dt: datetime) -> tuple[int, int, int, int, int]:
+    return (dt.year, dt.month, dt.day, dt.hour, dt.minute)
+
+
+def is_due(
+    cron: Cron,
+    now: datetime,
+    since: Optional[datetime],
+    tz: Optional[tzinfo] = None,
+) -> bool:
+    """Whether a routine that last ran at `since` is due at `now`.
+
+    Cron fields are wall-clock, so matching happens in local time (or `tz` when
+    provided). On a DST fall-back transition the same local wall-clock minute
+    occurs twice; comparing wall-clock minutes prevents double-firing during
+    the repeated hour. On a DST spring-forward transition skipped wall-clock
+    minutes never occur in `now.astimezone(tz)`, so they are skipped cleanly.
+    """
+    at = now.astimezone(tz).replace(second=0, microsecond=0)
     if not _matches(cron, at):
         return False
+    if since is None:
+        return True
+    since_local = since.astimezone(tz)
     # The tick runs more often than once a minute, so without this a routine
     # fires repeatedly for the whole minute it is due.
-    return since is None or since < at
+    if since_local >= at:
+        return False
+    # Prevent DST fall-back double-firing when the local wall-clock minute has
+    # already run (or is earlier than the last run's wall-clock minute).
+    return _wall_minute(at) > _wall_minute(since_local)

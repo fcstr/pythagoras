@@ -18,7 +18,7 @@ from .projects import list_projects
 
 def _check_internal(req) -> bool:
     got = (req.headers.get("x-pythagoras-internal") or "").strip()
-    return bool(got) and hmac.compare_digest(got, INTERNAL_TOKEN)
+    return bool(got) and hmac.compare_digest(got.encode("utf-8"), INTERNAL_TOKEN.encode("utf-8"))
 
 
 def _known_folders(workspace_root_fn: Callable[[], str]) -> list[dict[str, str]]:

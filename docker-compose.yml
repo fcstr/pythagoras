@@ -34,8 +34,8 @@ services:
     network_mode: host
     volumes:
       - portal-data:/data
-      # Certificates, when you have them. Empty by default.
-      - ${PORTAL_TLS_DIR:-/dev/null}:/certs:ro
+      # Uncomment to mount TLS certificates (also set PORTAL_TLS_DIR, PORTAL_TLS_CERT, and PORTAL_TLS_KEY in .env):
+      # - ${PORTAL_TLS_DIR}:/certs:ro
       # Workspaces pi works in. Read-write: the whole point is that it edits code.
       - ${WORKSPACES_DIR:-/root/repos}:/workspaces
       # Required for managed Browser/Voice add-ons and EXECUTOR=container.

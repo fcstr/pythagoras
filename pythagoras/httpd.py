@@ -73,6 +73,7 @@ class Request:
     # Raw stream access for SSE handlers.
     def write(self, data: bytes) -> bool:
         """Write raw bytes; False when the client went away."""
+        self.handler._response_started = True
         try:
             self.handler.wfile.write(data)
             self.handler.wfile.flush()
@@ -195,7 +196,7 @@ class App:
                         return out
             else:
                 method, pattern, handler = entry
-                if method != req.method:
+                if method != req.method and not (req.method == "HEAD" and method == "GET"):
                     continue
                 m = pattern.match(req.path)
                 if m:
@@ -214,41 +215,74 @@ def error_response(status: int, message: str) -> Response:
     return json_response({"error": message}, status)
 
 
+MAX_BODY = 16 * 1024 * 1024  # 16 MB
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     app: App = None  # type: ignore[assignment]
     server_version = "pythagoras/0.1"
+    _response_started: bool = False
 
     # Quieter logging, matching the portal's sparse output.
     def log_message(self, fmt: str, *args):  # noqa: A003
         pass
 
+    def send_response(self, code, message=None):
+        self._response_started = True
+        super().send_response(code, message)
+
     def _read_body(self) -> bytes:
-        length = self.headers.get("Content-Length")
+        if self.headers.get("Transfer-Encoding"):
+            # Chunked/encoded bodies are not decoded here; close after response
+            # so unread framing bytes cannot corrupt a keep-alive connection.
+            self.close_connection = True
+        raw_lengths = self.headers.get_all("Content-Length")
+        if not raw_lengths:
+            return b""
+        if len(raw_lengths) > 1:
+            self.close_connection = True
+            raise HTTPError(400, "Invalid Content-Length")
+        length = raw_lengths[0].strip()
         if not length:
             return b""
         try:
             n = int(length)
         except ValueError:
-            return b""
-        if n <= 0 or n > 16 * 1024 * 1024:
+            self.close_connection = True
+            raise HTTPError(400, "Invalid Content-Length")
+        if n < 0:
+            self.close_connection = True
+            raise HTTPError(400, "Invalid Content-Length")
+        if n > MAX_BODY:
+            self.close_connection = True
+            raise HTTPError(413, "Payload too large")
+        if n == 0:
             return b""
         return self.rfile.read(n)
 
     def _handle(self):
-        body = self._read_body()
-        req = Request(self, {}, body)
+        self._response_started = False
         try:
+            body = self._read_body()
+            req = Request(self, {}, body)
             out = self.app.dispatch(req)
         except HTTPError as e:
+            if self._response_started:
+                self.close_connection = True
+                return
             out = error_response(e.status, e.message)
         except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
             return
-        except Exception as e:  # handler bug — say so, don't hang the socket
+        except Exception:  # handler bug — say so, don't hang the socket
             import traceback
             traceback.print_exc()
-            out = error_response(500, str(e) or e.__class__.__name__)
-        if out is None or out is HANDLED:
+            if self._response_started:
+                self.close_connection = True
+                return
+            out = error_response(500, "Internal server error")
+        if out is None or out is HANDLED or self._response_started:
             # Handler wrote the response itself (SSE, streams, raw proxy).
             return
         self._send(out)
@@ -284,6 +318,8 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_header(sk, sv)
             for k, v in out.headers.items():
                 self.send_header(k, v)
+            if self.close_connection and "connection" not in existing_lower:
+                self.send_header("Connection", "close")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             if self.command != "HEAD":
@@ -326,8 +362,19 @@ class Handler(BaseHTTPRequestHandler):
         self._handle()
 
     def do_OPTIONS(self):
+        self._response_started = False
+        try:
+            self._read_body()
+        except HTTPError as e:
+            self._send(error_response(e.status, e.message))
+            return
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+            return
         self.send_response(204)
         self.send_header("Content-Length", "0")
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.end_headers()
 
 

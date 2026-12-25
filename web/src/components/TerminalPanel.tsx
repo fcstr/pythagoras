@@ -40,7 +40,13 @@ export function TerminalPanel({ sessionId }: { sessionId: string }) {
         if (closed) return void api.closeTerminal(termId).catch(() => {});
         id = termId;
         source = new EventSource(`/api/terminal/${termId}/stream`);
-        source.onmessage = (m) => term.write(JSON.parse(m.data));
+        source.onmessage = (m) => {
+          try {
+            term.write(JSON.parse(m.data));
+          } catch (err) {
+            console.warn("Ignoring malformed terminal SSE frame:", err);
+          }
+        };
         term.onData((data) => api.terminalInput(termId, data).catch(() => {}));
         api.terminalResize(termId, term.rows, term.cols).catch(() => {});
       })

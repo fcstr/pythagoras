@@ -522,11 +522,10 @@ class DocsStore:
             if new_fname != row["filename"]:
                 if os.path.exists(new_path):
                     raise DocError("exists", f'A document named "{new_fname}" already exists.', 409)
-                if os.path.isfile(old_path):
-                    os.replace(old_path, new_path)
             now = utcnow_iso()
             next_rev = int(row["revision"]) + 1
-            body = _read_disk_file(new_path) or ""
+            body = _read_disk_file(old_path) or ""
+            renamed_on_disk = False
             d.execute("BEGIN IMMEDIATE")
             try:
                 d.execute(
@@ -538,9 +537,17 @@ class DocsStore:
                     "VALUES (?, ?, ?, ?, 'user', ?, ?)",
                     (doc_id, next_rev, clean_title, body, f"Renamed to {clean_title}", now),
                 )
+                if new_fname != row["filename"] and os.path.isfile(old_path):
+                    os.replace(old_path, new_path)
+                    renamed_on_disk = True
                 d.execute("COMMIT")
             except Exception:
                 d.execute("ROLLBACK")
+                if renamed_on_disk:
+                    try:
+                        os.replace(new_path, old_path)
+                    except OSError:
+                        pass
                 raise
             folder = row["folder_path"]
 

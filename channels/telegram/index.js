@@ -80,7 +80,8 @@ export async function start(ctx) {
   let offset = 0;
   let running = true;
   let offline = false;
-  /** Questions waiting on a button press, by the id the portal gave them. */
+  let promptSeq = 0;
+  /** Questions waiting on a button press, keyed by a local monotonic short id. */
   const waiting = new Map();
 
   const loop = (async () => {
@@ -118,6 +119,14 @@ export async function start(ctx) {
         // it is not waiting for one.
         if (update.callback_query) {
           const q = update.callback_query;
+          const chatId = q.message?.chat?.id != null ? String(q.message.chat.id) : null;
+          if (!chatId) {
+            continue;
+          }
+          if (allowed.length && !allowed.includes(chatId)) {
+            ctx.log(`ignored a callback_query from ${chatId}`);
+            continue;
+          }
           const data = String(q.data || "");
 
           // A one-tap reply. Fed back in as if it were typed, so the button and
@@ -130,7 +139,7 @@ export async function start(ctx) {
             // The buttons come off only once the tap has been acted on. Taking
             // them away first meant a failure left a question with no way to
             // answer it and no sign anything had gone wrong.
-            void handle({ ...q.message, from: q.from }, said, String(q.message.chat.id)).then(
+            void handle({ ...q.message, from: q.from }, said, chatId).then(
               (ok) =>
                 ok &&
                 call(
@@ -143,14 +152,20 @@ export async function start(ctx) {
             continue;
           }
 
-          const [promptId, index] = data.split(":");
-          const pending = waiting.get(promptId);
+          const sep = data.indexOf(":");
+          const promptKey = sep >= 0 ? data.slice(0, sep) : data;
+          const index = sep >= 0 ? data.slice(sep + 1) : "";
+          const pending = waiting.get(promptKey);
           await call(token, "answerCallbackQuery", { callback_query_id: q.id }, ctx.signal).catch(
             () => {}
           );
           if (pending) {
-            waiting.delete(promptId);
-            const chosen = pending.options[Number(index)];
+            const idx = Number(index);
+            if (!Number.isInteger(idx) || idx < 0 || idx >= pending.options.length) {
+              continue;
+            }
+            waiting.delete(promptKey);
+            const chosen = pending.options[idx];
             // Replace the buttons with what was picked, so the chat reads as a
             // record of the decision rather than a question nobody answered.
             await call(
@@ -206,8 +221,9 @@ export async function start(ctx) {
       const options =
         request.method === "confirm" ? ["Yes", "No"] : (request.options ?? []).slice(0, 20);
       if (!options.length) return null;
-      // Telegram caps callback_data at 64 bytes, so the payload is an index.
-      const promptId = request.id.slice(-16);
+      // Telegram caps callback_data at 64 bytes, so use a local monotonic short key
+      // mapped to the full request.id (avoiding slice collisions and ':' separator issues).
+      const promptKey = `p${++promptSeq}`;
       const chatId = String(target).replace(/^chat:/, "");
 
       await call(
@@ -218,7 +234,7 @@ export async function start(ctx) {
           text: request.question,
           reply_markup: {
             inline_keyboard: options.map((label, i) => [
-              { text: String(label).slice(0, 60), callback_data: `${promptId}:${i}` },
+              { text: String(label).slice(0, 60), callback_data: `${promptKey}:${i}` },
             ]),
           },
         },
@@ -226,7 +242,8 @@ export async function start(ctx) {
       );
 
       return new Promise((resolve) => {
-        waiting.set(promptId, {
+        waiting.set(promptKey, {
+          requestId: request.id,
           options,
           question: request.question,
           confirm: request.method === "confirm",
@@ -236,7 +253,7 @@ export async function start(ctx) {
         // means the map does not grow a stale entry for every ignored question.
         const timer = setTimeout(
           () => {
-            if (waiting.delete(promptId)) resolve({ cancelled: true });
+            if (waiting.delete(promptKey)) resolve({ cancelled: true });
           },
           5 * 60_000
         );

@@ -434,7 +434,11 @@ def upload_files(
             parts = rel_d.split("/")
             parts[0] = _remap_top_folder(parts[0])
             dest_dir = os.path.join(target_dir, *parts)
+            if not _is_within(real_root, os.path.realpath(dest_dir)):
+                raise FilesError("Path escapes workspace", 400, "invalid")
             os.makedirs(dest_dir, exist_ok=True)
+            if not _is_within(real_root, os.path.realpath(dest_dir)):
+                raise FilesError("Path escapes workspace", 400, "invalid")
         except Exception as e:
             errors.append({"path": str(raw_dir), "error": str(e)})
 
@@ -452,8 +456,10 @@ def upload_files(
             else:
                 parts[0] = _remap_top_folder(parts[0])
                 dest_parent = os.path.join(target_dir, *parts[:-1])
+                # Verify parent does not escape via symlink before creating directories
+                if not _is_within(real_root, os.path.realpath(dest_parent)):
+                    raise FilesError("Path escapes workspace", 400, "invalid")
                 os.makedirs(dest_parent, exist_ok=True)
-                # Verify parent did not escape via symlink
                 if not _is_within(real_root, os.path.realpath(dest_parent)):
                     raise FilesError("Path escapes workspace", 400, "invalid")
                 final_name = _unique_name(dest_parent, parts[-1], is_dir=False)

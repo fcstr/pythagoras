@@ -15,6 +15,8 @@ import json
 import os
 import re
 import subprocess
+import tempfile
+import threading
 from typing import Optional
 
 from .httpd import App, error_response
@@ -28,6 +30,24 @@ def mcp_config_path() -> str:
 
 ADAPTER = "pi-mcp-adapter"
 NAME_RE = re.compile(r"^[A-Za-z0-9][\w.-]*$")
+mcp_lock = threading.RLock()
+
+
+def _atomic_write_text(file: str, text: str) -> None:
+    parent = os.path.dirname(os.path.abspath(file))
+    os.makedirs(parent, exist_ok=True)
+    fd, temp = tempfile.mkstemp(prefix=".mcp-", suffix=".tmp", dir=parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf8") as handle:
+            handle.write(text)
+            handle.flush()
+        os.replace(temp, file)
+    except Exception:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        raise
 
 
 def _strip_comments(text: str) -> str:
@@ -94,10 +114,15 @@ def read_mcp_file() -> dict:
 
 
 def write_mcp_file(config: dict) -> None:
-    file = mcp_config_path()
-    os.makedirs(os.path.dirname(file), exist_ok=True)
-    with open(file, "w", encoding="utf8") as handle:
-        handle.write(json.dumps(config, indent=2) + "\n")
+    with mcp_lock:
+        file = mcp_config_path()
+        _atomic_write_text(file, json.dumps(config, indent=2) + "\n")
+
+
+def write_mcp_raw(content: str) -> None:
+    with mcp_lock:
+        file = mcp_config_path()
+        _atomic_write_text(file, content if content.endswith("\n") else content + "\n")
 
 
 def _adapter_installed() -> bool:
@@ -198,26 +223,27 @@ def mcp_routes(app: App) -> None:
         exposure = str(body.get("exposure") or "").strip().lower()
         if exposure not in VALID_EXPOSURES:
             return error_response(400, f"exposure must be one of: {', '.join(VALID_EXPOSURES)}")
-        state = read_mcp_file()
-        if state.get("error"):
-            return error_response(409, f'Fix the file first: {state["error"]}')
-        config = state["config"]
-        entry = config["mcpServers"].get(name)
-        if not isinstance(entry, dict):
-            return error_response(404, f'No MCP server called "{name}"')
-        updated = {**entry, "exposure": exposure}
-        if isinstance(body.get("description"), str):
-            desc = body["description"].strip()
-            if desc:
-                updated["description"] = desc
-            else:
-                updated.pop("description", None)
-        config["mcpServers"][name] = updated
-        try:
-            write_mcp_file(config)
-            return {"ok": True, "name": name, "exposure": exposure}
-        except OSError as error:
-            return error_response(500, str(error))
+        with mcp_lock:
+            state = read_mcp_file()
+            if state.get("error"):
+                return error_response(409, f'Fix the file first: {state["error"]}')
+            config = state["config"]
+            entry = config["mcpServers"].get(name)
+            if not isinstance(entry, dict):
+                return error_response(404, f'No MCP server called "{name}"')
+            updated = {**entry, "exposure": exposure}
+            if isinstance(body.get("description"), str):
+                desc = body["description"].strip()
+                if desc:
+                    updated["description"] = desc
+                else:
+                    updated.pop("description", None)
+            config["mcpServers"][name] = updated
+            try:
+                write_mcp_file(config)
+                return {"ok": True, "name": name, "exposure": exposure}
+            except OSError as error:
+                return error_response(500, str(error))
 
     @app.get("/api/mcp/lazy")
     def mcp_lazy_get(req):
@@ -237,33 +263,34 @@ def mcp_routes(app: App) -> None:
             limits=body.get("limits") if "limits" in body else None,
             marks=body.get("marks") if "marks" in body else None,
         )
-        state = read_mcp_file()
-        config = state["config"]
-        changed_file = False
-        if isinstance(body.get("autoEnableCodemode"), bool):
-            config["autoEnableCodemode"] = body["autoEnableCodemode"]
-            changed_file = True
-        if body.get("applyToServers") is True and not state.get("error"):
-            marks = cfg["marks"]
-            for srv_name, entry in config["mcpServers"].items():
-                if not isinstance(entry, dict):
-                    continue
-                mark = marks.get(srv_name)
-                if mark == "lazy":
-                    entry["exposure"] = "deferred"
-                    changed_file = True
-                elif mark == "direct":
-                    entry["exposure"] = "direct"
-                    changed_file = True
-        if changed_file:
-            try:
-                write_mcp_file(config)
-            except OSError as error:
-                return error_response(500, str(error))
-        return {
-            **cfg,
-            "autoEnableCodemode": config.get("autoEnableCodemode") is not False,
-        }
+        with mcp_lock:
+            state = read_mcp_file()
+            config = state["config"]
+            changed_file = False
+            if isinstance(body.get("autoEnableCodemode"), bool):
+                config["autoEnableCodemode"] = body["autoEnableCodemode"]
+                changed_file = True
+            if body.get("applyToServers") is True and not state.get("error"):
+                marks = cfg["marks"]
+                for srv_name, entry in config["mcpServers"].items():
+                    if not isinstance(entry, dict):
+                        continue
+                    mark = marks.get(srv_name)
+                    if mark == "lazy":
+                        entry["exposure"] = "deferred"
+                        changed_file = True
+                    elif mark == "direct":
+                        entry["exposure"] = "direct"
+                        changed_file = True
+            if changed_file:
+                try:
+                    write_mcp_file(config)
+                except OSError as error:
+                    return error_response(500, str(error))
+            return {
+                **cfg,
+                "autoEnableCodemode": config.get("autoEnableCodemode") is not False,
+            }
 
     @app.put("/api/mcp/servers/:name")
     def mcp_server_put(req):
@@ -277,30 +304,32 @@ def mcp_routes(app: App) -> None:
         if problem:
             return error_response(400, problem)
 
-        state = read_mcp_file()
-        if state.get("error"):
-            return error_response(409, f'Fix the file first: {state["error"]}')
-        config = state["config"]
-        if from_name and from_name != name:
-            config["mcpServers"].pop(from_name, None)
-        config["mcpServers"][name] = body["entry"]
-        try:
-            write_mcp_file(config)
-            return {"ok": True}
-        except OSError as error:
-            return error_response(500, str(error))
+        with mcp_lock:
+            state = read_mcp_file()
+            if state.get("error"):
+                return error_response(409, f'Fix the file first: {state["error"]}')
+            config = state["config"]
+            if from_name and from_name != name:
+                config["mcpServers"].pop(from_name, None)
+            config["mcpServers"][name] = body["entry"]
+            try:
+                write_mcp_file(config)
+                return {"ok": True}
+            except OSError as error:
+                return error_response(500, str(error))
 
     @app.delete("/api/mcp/servers/:name")
     def mcp_server_delete(req):
-        state = read_mcp_file()
-        if state.get("error"):
-            return error_response(409, f'Fix the file first: {state["error"]}')
-        state["config"]["mcpServers"].pop(req.params["name"], None)
-        try:
-            write_mcp_file(state["config"])
-            return {"ok": True}
-        except OSError as error:
-            return error_response(500, str(error))
+        with mcp_lock:
+            state = read_mcp_file()
+            if state.get("error"):
+                return error_response(409, f'Fix the file first: {state["error"]}')
+            state["config"]["mcpServers"].pop(req.params["name"], None)
+            try:
+                write_mcp_file(state["config"])
+                return {"ok": True}
+            except OSError as error:
+                return error_response(500, str(error))
 
     @app.put("/api/mcp/settings")
     def mcp_settings_put(req):
@@ -308,19 +337,20 @@ def mcp_routes(app: App) -> None:
         settings = (req.json or {}).get("settings")
         if not isinstance(settings, dict):
             return error_response(400, "settings must be an object")
-        state = read_mcp_file()
-        if state.get("error"):
-            return error_response(409, f'Fix the file first: {state["error"]}')
-        config = state["config"]
-        if not settings:
-            config.pop("settings", None)
-        else:
-            config["settings"] = settings
-        try:
-            write_mcp_file(config)
-            return {"ok": True}
-        except OSError as error:
-            return error_response(500, str(error))
+        with mcp_lock:
+            state = read_mcp_file()
+            if state.get("error"):
+                return error_response(409, f'Fix the file first: {state["error"]}')
+            config = state["config"]
+            if not settings:
+                config.pop("settings", None)
+            else:
+                config["settings"] = settings
+            try:
+                write_mcp_file(config)
+                return {"ok": True}
+            except OSError as error:
+                return error_response(500, str(error))
 
     @app.post("/api/mcp/import")
     def mcp_import(req):
@@ -344,33 +374,34 @@ def mcp_routes(app: App) -> None:
             parsed["mcpServers"] if isinstance(parsed.get("mcpServers"), dict) else parsed
         )
 
-        state = read_mcp_file()
-        if state.get("error"):
-            return error_response(409, f'Fix the file first: {state["error"]}')
-        config = state["config"]
+        with mcp_lock:
+            state = read_mcp_file()
+            if state.get("error"):
+                return error_response(409, f'Fix the file first: {state["error"]}')
+            config = state["config"]
 
-        added: list[str] = []
-        skipped: list[dict] = []
-        for name, entry in incoming.items():
-            if name in ("settings", "imports"):
-                continue
-            if not NAME_RE.match(name):
-                skipped.append({"name": name, "reason": "Unusable name"})
-                continue
-            problem = _validate_entry(entry)
-            if problem:
-                skipped.append({"name": name, "reason": problem})
-                continue
-            config["mcpServers"][name] = entry
-            added.append(name)
-        if not added and not skipped:
-            return error_response(400, "No servers found in that JSON")
-        try:
-            if added:
-                write_mcp_file(config)
-            return {"ok": True, "added": added, "skipped": skipped}
-        except OSError as error:
-            return error_response(500, str(error))
+            added: list[str] = []
+            skipped: list[dict] = []
+            for name, entry in incoming.items():
+                if name in ("settings", "imports"):
+                    continue
+                if not NAME_RE.match(name):
+                    skipped.append({"name": name, "reason": "Unusable name"})
+                    continue
+                problem = _validate_entry(entry)
+                if problem:
+                    skipped.append({"name": name, "reason": problem})
+                    continue
+                config["mcpServers"][name] = entry
+                added.append(name)
+            if not added and not skipped:
+                return error_response(400, "No servers found in that JSON")
+            try:
+                if added:
+                    write_mcp_file(config)
+                return {"ok": True, "added": added, "skipped": skipped}
+            except OSError as error:
+                return error_response(500, str(error))
 
     @app.put("/api/mcp/raw")
     def mcp_raw_put(req):
@@ -383,10 +414,7 @@ def mcp_routes(app: App) -> None:
         except ValueError as error:
             return error_response(400, f"Not valid JSON: {error}")
         try:
-            file = mcp_config_path()
-            os.makedirs(os.path.dirname(file), exist_ok=True)
-            with open(file, "w", encoding="utf8") as handle:
-                handle.write(content if content.endswith("\n") else content + "\n")
+            write_mcp_raw(content)
             return {"ok": True}
         except OSError as error:
             return error_response(500, str(error))

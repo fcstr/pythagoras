@@ -53,16 +53,47 @@ export const manifest = {
 
 const readBody = (req, limit = 1_000_000) =>
   new Promise((resolve, reject) => {
-    let data = "";
-    req.on("data", (chunk) => {
-      data += chunk;
-      if (data.length > limit) {
-        reject(new Error("body too large"));
-        req.destroy();
+    let aborted = false;
+    let bytes = 0;
+    const chunks = [];
+
+    const cleanup = () => {
+      req.off("data", onData);
+      req.off("end", onEnd);
+      req.off("error", onError);
+    };
+
+    const onData = (chunk) => {
+      if (aborted) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      bytes += buf.length;
+      if (bytes > limit) {
+        aborted = true;
+        cleanup();
+        const err = new Error("body too large");
+        err.status = 413;
+        reject(err);
+        return;
       }
-    });
-    req.on("end", () => resolve(data));
-    req.on("error", reject);
+      chunks.push(buf);
+    };
+
+    const onEnd = () => {
+      if (aborted) return;
+      cleanup();
+      resolve(Buffer.concat(chunks).toString("utf8"));
+    };
+
+    const onError = (err) => {
+      if (aborted) return;
+      aborted = true;
+      cleanup();
+      reject(err);
+    };
+
+    req.on("data", onData);
+    req.on("end", onEnd);
+    req.on("error", onError);
   });
 
 export async function start(ctx) {
@@ -70,17 +101,22 @@ export async function start(ctx) {
   const port = Number(ctx.config.port) || 4180;
 
   const server = createServer(async (req, res) => {
-    const send = (status, payload) => {
-      res.writeHead(status, { "content-type": "application/json" });
+    const send = (status, payload, extraHeaders = {}) => {
+      if (res.writableEnded || res.destroyed) return;
+      res.writeHead(status, { "content-type": "application/json", ...extraHeaders });
       res.end(JSON.stringify(payload));
     };
 
-    if (req.method !== "POST") return send(405, { error: "POST only" });
+    if (req.method !== "POST") {
+      req.resume();
+      return send(405, { error: "POST only" }, { connection: "close" });
+    }
 
     // Compared in full rather than short-circuiting on the first wrong byte.
     const given = req.headers["x-portal-secret"];
     if (typeof given !== "string" || !timingSafeEqual(given, secret)) {
-      return send(401, { error: "Bad or missing X-Portal-Secret" });
+      req.resume();
+      return send(401, { error: "Bad or missing X-Portal-Secret" }, { connection: "close" });
     }
 
     let message;
@@ -101,7 +137,11 @@ export async function start(ctx) {
       // Everything without one shares a single session, which is what you want
       // for a cron job talking to itself.
       session = (typeof body.session === "string" && body.session.trim()) || "default";
-    } catch {
+    } catch (err) {
+      if (err && err.status === 413) {
+        req.resume();
+        return send(413, { error: "Body too large" }, { connection: "close" });
+      }
       return send(400, { error: "Body must be JSON" });
     }
     if (!message) return send(400, { error: "message required" });
@@ -126,7 +166,22 @@ export async function start(ctx) {
 
   return {
     async stop() {
-      await new Promise((resolve) => server.close(resolve));
+      await new Promise((resolve) => {
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(forceTimer);
+          resolve();
+        };
+        server.close(done);
+        server.closeIdleConnections?.();
+        const forceTimer = setTimeout(() => {
+          server.closeAllConnections?.();
+          done();
+        }, 1500);
+        if (typeof forceTimer.unref === "function") forceTimer.unref();
+      });
     },
 
     ...(ctx.config.callbackUrl

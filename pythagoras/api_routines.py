@@ -10,6 +10,7 @@ from typing import Optional, Union
 from .agents import DEFAULT_AGENT, get_agent
 from .db import (
     GUARD_RULE_NAMES,
+    _db_lock,
     _row,
     _rows,
     get_db,
@@ -25,6 +26,7 @@ from .routine_supervisor import (
     MAX_TIMEOUT_MINUTES,
     MIN_TIMEOUT_MINUTES,
     default_timeout_minutes,
+    format_utc_iso,
     is_one_off,
     routine_supervisor,
     when_next,
@@ -98,7 +100,7 @@ def _read_timing(schedule: object, run_at: object) -> Union[dict, str]:
         parsed = datetime.fromisoformat(run_at_text.replace("Z", "+00:00"))
     except ValueError:
         return f'"{run_at_text}" is not a time I can read'
-    return {"schedule": "", "runAt": parsed.isoformat()}
+    return {"schedule": "", "runAt": format_utc_iso(parsed)}
 
 
 def _read_report(body: dict) -> dict:
@@ -244,11 +246,7 @@ def routines_routes(app: App) -> None:
         slug = _free_slug(body["slug"] if isinstance(body.get("slug"), str) and body["slug"] else name)
         if timing["schedule"]:
             firing = next_run(parse_cron(timing["schedule"]))
-            next_fire = (
-                firing.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-                if firing
-                else None
-            )
+            next_fire = format_utc_iso(firing) if firing else None
         else:
             next_fire = timing["runAt"]
         get_db().execute(
@@ -284,17 +282,20 @@ def routines_routes(app: App) -> None:
         values: list = []
 
         slug = body.get("slug")
+        renamed_slug: Optional[str] = None
         if isinstance(slug, str) and slug.strip() and slug.strip() != row["slug"]:
             next_slug = slugify(slug)
             if not is_valid_slug(next_slug):
                 return error_response(400, f'"{slug}" is not a usable slug')
-            clash = get_db().execute(
-                "SELECT id FROM routines WHERE slug = ? AND id != ?", (next_slug, row["id"])
-            ).fetchone()
-            if clash:
-                return error_response(409, f'Another routine already uses "{next_slug}"')
-            sets.append("slug = ?")
-            values.append(next_slug)
+            if next_slug != row["slug"]:
+                clash = get_db().execute(
+                    "SELECT id FROM routines WHERE slug = ? AND id != ?", (next_slug, row["id"])
+                ).fetchone()
+                if clash:
+                    return error_response(409, f'Another routine already uses "{next_slug}"')
+                sets.append("slug = ?")
+                values.append(next_slug)
+                renamed_slug = next_slug
         if isinstance(body.get("name"), str) and body["name"].strip():
             sets.append("name = ?")
             values.append(body["name"].strip())
@@ -348,9 +349,23 @@ def routines_routes(app: App) -> None:
 
         if sets:
             sets.append("updated_at = datetime('now')")
-            get_db().execute(
-                f"UPDATE routines SET {', '.join(sets)} WHERE id = ?", (*values, row["id"])
-            )
+            with _db_lock:
+                d = get_db()
+                d.execute("BEGIN IMMEDIATE")
+                try:
+                    d.execute(
+                        f"UPDATE routines SET {', '.join(sets)} WHERE id = ?",
+                        (*values, row["id"]),
+                    )
+                    if renamed_slug is not None:
+                        d.execute(
+                            "UPDATE sessions SET routine_slug = ? WHERE routine_slug = ?",
+                            (renamed_slug, row["slug"]),
+                        )
+                    d.execute("COMMIT")
+                except Exception:
+                    d.execute("ROLLBACK")
+                    raise
             routine_supervisor.refresh_schedules()
         return _to_api(row_by_id(row["id"]))
 
@@ -392,9 +407,7 @@ def routines_routes(app: App) -> None:
             firing = next_run(cron, at)
             if firing is None:
                 break
-            runs.append(
-                firing.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-            )
+            runs.append(format_utc_iso(firing))
             at = firing
         return {"expression": cron.expression, "runs": runs}
 

@@ -39,7 +39,7 @@ _RESULT_ID_RE = re.compile(r"^[0-9a-f]{16}$")
 
 def _check_internal(req) -> bool:
     got = (req.headers.get("x-pythagoras-internal") or "").strip()
-    return bool(got) and hmac.compare_digest(got, INTERNAL_TOKEN)
+    return bool(got) and hmac.compare_digest(got.encode("utf-8"), INTERNAL_TOKEN.encode("utf-8"))
 
 
 def _trusted_result_detail(session_id: str, result_id: str) -> dict[str, Any]:

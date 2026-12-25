@@ -223,7 +223,7 @@ export function Chat({
   events: PortalEvent[];
   hasEarlier?: boolean;
   loadingEarlier?: boolean;
-  onLoadEarlier?: () => void;
+  onLoadEarlier?: () => Promise<boolean> | boolean | void;
   onSend: (
     message: string,
     options?: { voice?: boolean; deliver?: "steer" | "followUp"; mediaIds?: string[] },
@@ -286,6 +286,9 @@ export function Chat({
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const prevScrollAnchorRef = useRef<{ height: number; top: number } | null>(null);
+  const activeSessionIdRef = useRef(session.id);
+  activeSessionIdRef.current = session.id;
+  const uploadAbortRef = useRef<AbortController | null>(null);
 
   const loadQueue = useCallback(() => {
     api
@@ -347,9 +350,12 @@ export function Chat({
   };
 
   const loadQuestions = useCallback(() => {
+    const targetId = session.id;
     api
-      .sessionUserQuestions(session.id)
-      .then((r) => setPendingQuestions(r.questions))
+      .sessionUserQuestions(targetId)
+      .then((r) => {
+        if (activeSessionIdRef.current === targetId) setPendingQuestions(r.questions);
+      })
       .catch(() => {});
   }, [session.id]);
 
@@ -357,6 +363,13 @@ export function Chat({
     setPendingQuestions([]);
     loadQuestions();
   }, [loadQuestions]);
+
+  // 5s polling fallback while the session is running/active, in addition to SSE events.
+  useEffect(() => {
+    if (session.status !== "running") return;
+    const t = setInterval(loadQuestions, 5000);
+    return () => clearInterval(t);
+  }, [session.status, loadQuestions]);
 
   // Keep pending QuestionCards synced in real time via SSE events.
   const questionEventSeq = useMemo(() => {
@@ -588,12 +601,20 @@ export function Chat({
     }
   };
 
-  const handleLoadEarlier = () => {
+  const handleLoadEarlier = async () => {
+    if (loadingEarlier || !onLoadEarlier) return;
     const el = scrollRef.current;
     if (el) {
       prevScrollAnchorRef.current = { height: el.scrollHeight, top: el.scrollTop };
     }
-    onLoadEarlier?.();
+    try {
+      const loaded = await onLoadEarlier();
+      if (!loaded) {
+        prevScrollAnchorRef.current = null;
+      }
+    } catch {
+      prevScrollAnchorRef.current = null;
+    }
   };
 
   const submitEditMessage = async (seq: number, text: string) => {
@@ -648,10 +669,16 @@ export function Chat({
   }, []);
 
   useEffect(() => {
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
+    prevScrollAnchorRef.current = null;
     setPendingMedia((prev) => {
       for (const m of prev) URL.revokeObjectURL(m.previewUrl);
       return [];
     });
+    return () => {
+      controller.abort();
+    };
   }, [session.id]);
 
   const attachFiles = useCallback(
@@ -694,6 +721,8 @@ export function Chat({
       }
 
       const targetSessionId = session.id;
+      const signal = uploadAbortRef.current?.signal;
+      const isStale = () => Boolean(signal?.aborted) || activeSessionIdRef.current !== targetSessionId;
       await Promise.all(
         batch.map(async (file) => {
           const localId = `m-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -708,7 +737,16 @@ export function Chat({
 
           try {
             const dataUrl = await readFileAsDataUrl(file);
+            if (isStale()) {
+              URL.revokeObjectURL(previewUrl);
+              return;
+            }
             const res = await api.uploadSessionMedia(targetSessionId, dataUrl, filename);
+            if (isStale()) {
+              URL.revokeObjectURL(previewUrl);
+              api.deleteMedia(res.item.id).catch(() => {});
+              return;
+            }
             setPendingMedia((prev) =>
               prev.map((entry) =>
                 entry.localId === localId
@@ -718,6 +756,7 @@ export function Chat({
             );
           } catch (e) {
             URL.revokeObjectURL(previewUrl);
+            if (isStale()) return;
             setPendingMedia((prev) => prev.filter((entry) => entry.localId !== localId));
             setSendError(e instanceof Error ? e.message : String(e));
           }

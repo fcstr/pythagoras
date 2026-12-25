@@ -146,7 +146,9 @@ BIN_DIR = os.path.abspath(os.environ.get("BIN_DIR", "./data/bin"))
 
 
 def _err(e: Exception) -> Response:
-    return error_response(500, str(e) or e.__class__.__name__)
+    import traceback
+    traceback.print_exc()
+    return error_response(500, "Internal server error")
 
 
 def _sse_headers() -> dict:
@@ -1099,8 +1101,10 @@ def build_app(web_dist: Optional[str] = None) -> App:
             if patch:
                 update_session(session["id"], patch)
             return {"ok": True, "applied": applied, "state": state}
-        except Exception as e:
-            return json_response({"error": str(e), "applied": applied}, status=500)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            return json_response({"error": "Internal server error", "applied": applied}, status=500)
 
     @app.post("/api/sessions/:id/compact")
     def session_compact(req):
@@ -1237,8 +1241,17 @@ def build_app(web_dist: Optional[str] = None) -> App:
         session = get_session(req.params["id"])
         if not session:
             return error_response(404, "Not found")
-        before = int(req.query.get("before") or 0) or 0
-        limit = min(int(req.query.get("limit") or 1200), 3000)
+        try:
+            before = int(req.query.get("before") or 0)
+        except ValueError:
+            return error_response(400, "Invalid 'before' query parameter")
+        try:
+            raw_limit = int(req.query.get("limit") or 1200)
+        except ValueError:
+            return error_response(400, "Invalid 'limit' query parameter")
+        if before < 0 or raw_limit < 1:
+            return error_response(400, "Invalid pagination parameters")
+        limit = min(raw_limit, 3000)
         rows = events_before(session["id"], before, limit)
         return {
             "events": [
@@ -1257,7 +1270,12 @@ def build_app(web_dist: Optional[str] = None) -> App:
         session = get_session(req.params["id"])
         if not session:
             return error_response(404, "Not found")
-        since = int(req.query.get("since") or 0) or 0
+        try:
+            since = int(req.query.get("since") or 0)
+        except ValueError:
+            return error_response(400, "Invalid 'since' query parameter")
+        if since < 0:
+            return error_response(400, "Invalid 'since' query parameter")
 
         req.handler.send_response(200)
         for k, v in _sse_headers().items():
@@ -1280,48 +1298,73 @@ def build_app(web_dist: Optional[str] = None) -> App:
         # the current snapshot.
         req.write(b"event: live-reset\ndata: {}\n\n")
 
-        # A fresh load gets the end of the conversation, not the beginning.
-        # Replaying from zero and stopping at the batch limit is how a long
-        # session came back from a refresh showing its first few thousand
-        # events and nothing since.
-        cursor = replay_start(session["id"], REPLAY_EVENTS) if since == 0 else since
-
-        # Paged to the end rather than one batch: a reconnect after a long run
-        # has more to catch up on than a single query returns.
-        last_sent = cursor
-        while True:
-            batch = events_since(session["id"], last_sent)
-            if not batch:
-                break
-            for row in batch:
-                write(row)
-                last_sent = row["seq"]
-            if len(batch) < 5000:
-                break
-        for row in sessions.live_snapshot(session["id"]):
-            write(row)
-        req.write(f"event: caught-up\ndata: {json.dumps({'seq': last_sent})}\n\n".encode())
-
+        # Subscribe and buffer live events BEFORE replaying persisted events so
+        # nothing emitted during the replay window is dropped.
         name = f"session:{session['id']}"
-        state = {"last": last_sent}
+        lock = threading.Lock()
+        replaying = True
+        buffered: list[dict] = []
+        state = {"last": 0}
 
         def on_event(row):
-            # Live-only events carry a negative seq: deliver them, but never let
-            # one move the replay cursor, or a reconnect would skip stored history.
-            if row["seq"] < 0:
+            with lock:
+                if replaying:
+                    buffered.append(row)
+                    return
+                # Live-only events carry a negative seq: deliver them, but never let
+                # one move the replay cursor, or a reconnect would skip stored history.
+                if row["seq"] < 0:
+                    write(row)
+                    return
+                # Guard against double-sending anything the replay already covered.
+                if row["seq"] <= state["last"]:
+                    return
+                state["last"] = row["seq"]
                 write(row)
-                return
-            # Guard against double-sending anything the replay already covered.
-            if row["seq"] <= state["last"]:
-                return
-            state["last"] = row["seq"]
-            write(row)
 
         sessions.on(name, on_event)
         try:
+            # A fresh load gets the end of the conversation, not the beginning.
+            # Replaying from zero and stopping at the batch limit is how a long
+            # session came back from a refresh showing its first few thousand
+            # events and nothing since.
+            cursor = replay_start(session["id"], REPLAY_EVENTS) if since == 0 else since
+
+            # Paged to the end rather than one batch: a reconnect after a long run
+            # has more to catch up on than a single query returns.
+            last_sent = cursor
+            while True:
+                batch = events_since(session["id"], last_sent)
+                if not batch:
+                    break
+                for row in batch:
+                    write(row)
+                    last_sent = row["seq"]
+                if len(batch) < 5000:
+                    break
+            for row in sessions.live_snapshot(session["id"]):
+                write(row)
+
+            # Flush events buffered during replay, deduplicated by seq > last_sent,
+            # before emitting caught-up and switching to direct live delivery.
+            with lock:
+                state["last"] = last_sent
+                for row in buffered:
+                    if row["seq"] < 0:
+                        write(row)
+                    elif row["seq"] > state["last"]:
+                        state["last"] = row["seq"]
+                        write(row)
+                buffered.clear()
+                last_sent = state["last"]
+                req.write(f"event: caught-up\ndata: {json.dumps({'seq': last_sent})}\n\n".encode())
+                replaying = False
+
             while not req.client_gone:
                 # The SSE heartbeat, and the way a dead client is noticed.
-                if not req.write(b": ping\n\n"):
+                with lock:
+                    ok = req.write(b": ping\n\n")
+                if not ok:
                     break
                 time.sleep(25)
         finally:

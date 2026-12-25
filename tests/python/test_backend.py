@@ -9,6 +9,7 @@ import shutil
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 from _test_env import ensure_test_env
 
@@ -93,8 +94,15 @@ class BackendApiTestCase(unittest.TestCase):
         self.assertIn("SameSite=Lax", raw_cookie)
         self.assertNotIn("Secure", raw_cookie)
 
-        # HTTPS proxy login (iframe preview) sets SameSite=None; Secure; Partitioned
-        _, https_cookie = self._login_cookie({"X-Forwarded-Proto": "https"})
+        # Spoofed X-Forwarded-Proto is ignored unless PORTAL_TRUST_PROXY=1
+        with mock.patch.dict(os.environ, {"PORTAL_TRUST_PROXY": ""}):
+            _, spoofed_cookie = self._login_cookie({"X-Forwarded-Proto": "https"})
+        self.assertIn("SameSite=Lax", spoofed_cookie)
+        self.assertNotIn("Secure", spoofed_cookie)
+
+        # HTTPS proxy login (iframe preview) sets SameSite=None; Secure; Partitioned when proxy is trusted
+        with mock.patch.dict(os.environ, {"PORTAL_TRUST_PROXY": "1"}):
+            _, https_cookie = self._login_cookie({"X-Forwarded-Proto": "https"})
         self.assertIn("SameSite=None", https_cookie)
         self.assertIn("Secure", https_cookie)
         self.assertIn("Partitioned", https_cookie)

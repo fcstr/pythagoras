@@ -16,7 +16,8 @@ import random
 import re
 from typing import Optional
 
-from .db import _row, _rows, get_db, utcnow_iso
+from .agent import unscope_key
+from .db import _db_lock, _row, _rows, get_db, utcnow_iso
 
 ALPHABET = "abcdefghijkmnpqrstuvwxyz23456789"
 
@@ -46,25 +47,27 @@ def ask_question(
     action_tool: Optional[str] = None,
     action: Optional[str] = None,
 ) -> dict:
-    question_id = _free_id()
-    get_db().execute(
-        "INSERT INTO questions "
-        "(id, session_id, person_key, person_name, channel_slug, channel_key, "
-        "question, action_tool, action) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (
-            question_id,
-            session_id,
-            person_key,
-            person_name,
-            channel_slug,
-            channel_key,
-            question,
-            (action_tool or "bash") if action else None,
-            action or None,
-        ),
-    )
-    return get_question(question_id)
+    clean_key = unscope_key(channel_slug, channel_key)
+    with _db_lock:
+        question_id = _free_id()
+        get_db().execute(
+            "INSERT INTO questions "
+            "(id, session_id, person_key, person_name, channel_slug, channel_key, "
+            "question, action_tool, action) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                question_id,
+                session_id,
+                person_key,
+                person_name,
+                channel_slug,
+                clean_key,
+                question,
+                (action_tool or "bash") if action else None,
+                action or None,
+            ),
+        )
+        return get_question(question_id)
 
 
 def get_question(question_id: str) -> Optional[dict]:
@@ -80,10 +83,11 @@ def pending_questions() -> list[dict]:
 
 
 def record_answer(question_id: str, answer: str) -> None:
-    get_db().execute(
-        "UPDATE questions SET answered_at = ?, answer = ? WHERE id = ?",
-        (utcnow_iso(), answer, question_id),
-    )
+    with _db_lock:
+        get_db().execute(
+            "UPDATE questions SET answered_at = ?, answer = ? WHERE id = ?",
+            (utcnow_iso(), answer, question_id),
+        )
 
 
 # Approval has to be a word, not a mood.

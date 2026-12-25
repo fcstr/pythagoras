@@ -257,12 +257,22 @@ def is_one_off(row: dict) -> bool:
     return bool(row["run_at"]) and not row["schedule"].strip()
 
 
+def format_utc_iso(dt: datetime) -> str:
+    """Format a datetime as canonical UTC ISO-8601 with millisecond precision and Z suffix."""
+    return dt.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
 def when_next(row: dict) -> Optional[str]:
     """When it fires next, or None if it never will again."""
     if not row["enabled"]:
         return None
     if is_one_off(row):
-        return None if row["last_run"] else row["run_at"]
+        if row["last_run"]:
+            return None
+        try:
+            return format_utc_iso(_parse_instant(row["run_at"]))
+        except ValueError:
+            return row["run_at"]
     try:
         firing = next_run(parse_cron(row["schedule"]))
     except Exception:
@@ -271,9 +281,7 @@ def when_next(row: dict) -> Optional[str]:
         return None
     if firing is None:
         return None
-    return (
-        firing.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-    )
+    return format_utc_iso(firing)
 
 
 routine_supervisor = RoutineSupervisor()

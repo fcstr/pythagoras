@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 import threading
 from typing import Any, Callable, Optional
 
@@ -66,6 +67,31 @@ def read_compaction_settings() -> dict:
 _write_lock = threading.Lock()
 
 
+def _atomic_write_text(file: str, text: str) -> None:
+    parent = os.path.dirname(os.path.abspath(file))
+    os.makedirs(parent, exist_ok=True)
+    fd, temp = tempfile.mkstemp(prefix=".settings-", suffix=".tmp", dir=parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+        os.replace(temp, file)
+    except Exception:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        raise
+
+
+def write_pi_settings_raw(content: str) -> str:
+    """Atomically write raw JSON text to pi's settings.json under `_write_lock`."""
+    with _write_lock:
+        file = pi_settings_path()
+        _atomic_write_text(file, content)
+        return file
+
+
 def update_pi_settings(mutate: Callable[[dict], None]) -> dict:
     """Change pi's settings file without losing what else is in it.
 
@@ -77,11 +103,7 @@ def update_pi_settings(mutate: Callable[[dict], None]) -> dict:
         all_settings = read_pi_settings()
         mutate(all_settings)
         file = pi_settings_path()
-        os.makedirs(os.path.dirname(file), exist_ok=True)
-        temp = f"{file}.{os.getpid()}.tmp"
-        with open(temp, "w", encoding="utf-8") as f:
-            f.write(json.dumps(all_settings, indent=2) + "\n")
-        os.replace(temp, file)
+        _atomic_write_text(file, json.dumps(all_settings, indent=2) + "\n")
         return all_settings
 
 

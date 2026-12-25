@@ -29,6 +29,51 @@ def read_source(skill_dir: str) -> Optional[dict]:
         return None
 
 
+def _validate_subpath(subpath: Optional[str]) -> Optional[str]:
+    if subpath is None:
+        return None
+    cleaned = subpath.strip().strip("/")
+    if not cleaned:
+        return None
+    if "\x00" in cleaned or cleaned.startswith("\\") or os.path.isabs(cleaned):
+        raise ValueError(f'Invalid subpath "{subpath}"')
+    drive, _ = os.path.splitdrive(cleaned)
+    if drive:
+        raise ValueError(f'Invalid subpath "{subpath}"')
+    parts = re.split(r"[/\\]", cleaned)
+    for part in parts:
+        if not part or part in (".", ".."):
+            raise ValueError(f'Invalid subpath "{subpath}"')
+    return "/".join(parts)
+
+
+def _validate_skill_name(name: str) -> str:
+    if not isinstance(name, str):
+        raise ValueError("Invalid skill name")
+    cleaned = name.strip()
+    if (
+        not cleaned
+        or cleaned in (".", "..")
+        or "/" in cleaned
+        or "\\" in cleaned
+        or "\x00" in cleaned
+        or os.path.isabs(cleaned)
+        or bool(os.path.splitdrive(cleaned)[0])
+    ):
+        raise ValueError(f'Invalid skill name "{name}"')
+    return cleaned
+
+
+def _safe_dest(dest_root: str, name: str) -> str:
+    clean_name = _validate_skill_name(name)
+    real_root = os.path.realpath(dest_root)
+    dest = os.path.join(real_root, clean_name)
+    real_dest = os.path.realpath(dest)
+    if real_dest == real_root or not real_dest.startswith(real_root + os.sep):
+        raise ValueError(f'Skill name "{name}" escapes destination directory')
+    return dest
+
+
 def parse_spec(input: str) -> dict:  # noqa: A002 - TS name
     """Work out what to clone.
 
@@ -46,7 +91,7 @@ def parse_spec(input: str) -> dict:  # noqa: A002 - TS name
         return {
             "url": f"https://github.com/{tree[1]}/{tree[2]}.git",
             "ref": tree[3],
-            "subpath": tree[4] or None,
+            "subpath": _validate_subpath(tree[4]) if tree[4] else None,
         }
 
     # Any other URL: clone as given.
@@ -60,7 +105,7 @@ def parse_spec(input: str) -> dict:  # noqa: A002 - TS name
         return {
             "url": f"https://github.com/{shorthand[1]}/{shorthand[2]}.git",
             "ref": shorthand[4] or None,
-            "subpath": shorthand[3] or None,
+            "subpath": _validate_subpath(shorthand[3]) if shorthand[3] else None,
         }
 
     raise Exception(f'Cannot tell what "{input}" points at. Try "user/repo" or a GitHub URL.')
@@ -150,7 +195,16 @@ def _with_clone(spec: str, use: Callable[[dict], object]) -> object:
         except subprocess.TimeoutExpired:
             raise Exception(f'Could not clone {parsed["url"]}')
 
-        base = os.path.join(tmp, parsed["subpath"]) if parsed.get("subpath") else tmp
+        real_tmp = os.path.realpath(tmp)
+        subpath = _validate_subpath(parsed.get("subpath"))
+        if subpath:
+            candidate_base = os.path.join(real_tmp, subpath)
+            real_base = os.path.realpath(candidate_base)
+            if real_base != real_tmp and not real_base.startswith(real_tmp + os.sep):
+                raise ValueError(f'Subpath "{subpath}" escapes repository root')
+            base = real_base
+        else:
+            base = real_tmp
         if not os.path.exists(base):
             raise Exception(f'"{parsed["subpath"]}" is not in that repository')
 
@@ -169,12 +223,13 @@ def preview_from_git(spec: str, dest_root: str) -> list[dict]:
         out = []
         for directory in ctx["found"]:
             meta = _frontmatter(os.path.join(directory, "SKILL.md"))
-            name = (meta.get("name") or "").strip() or os.path.basename(directory)
+            name = _validate_skill_name((meta.get("name") or "").strip() or os.path.basename(directory))
+            dest = _safe_dest(dest_root, name)
             out.append(
                 {
                     "name": name,
                     "description": (meta.get("description") or "").strip(),
-                    "installed": os.path.exists(os.path.join(dest_root, name)),
+                    "installed": os.path.exists(dest),
                     "from": os.path.relpath(directory, ctx["base"]),
                 }
             )
@@ -197,15 +252,17 @@ def import_from_git(
         wanted = set(only) if only else None
         for directory in ctx["found"]:
             meta = _frontmatter(os.path.join(directory, "SKILL.md"))
-            name = (meta.get("name") or "").strip() or os.path.basename(directory)
+            name = _validate_skill_name((meta.get("name") or "").strip() or os.path.basename(directory))
             if wanted and name not in wanted:
                 continue
-            dest = os.path.join(dest_root, name)
+            dest = _safe_dest(dest_root, name)
 
             if os.path.exists(dest) and not overwrite:
                 result["skipped"].append({"name": name, "reason": "already installed"})
                 continue
             if os.path.exists(dest):
+                if os.path.islink(dest):
+                    raise ValueError(f'Destination for "{name}" is a symlink')
                 shutil.rmtree(dest, ignore_errors=True)
 
             # The repository's own git metadata must not come along.
