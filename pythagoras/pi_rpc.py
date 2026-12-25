@@ -22,6 +22,25 @@ class PiError(RuntimeError):
     pass
 
 
+def state_is_idle(state: Any) -> bool:
+    """Return True when a `get_state` payload explicitly reports an idle session.
+
+    Requires an explicit boolean `isStreaming` field so minimal mocks or older
+    servers that omit it are never mistakenly treated as idle.
+    """
+    if not isinstance(state, dict):
+        return False
+    is_streaming = state.get("isStreaming")
+    if not isinstance(is_streaming, bool):
+        return False
+    if is_streaming or state.get("isCompacting"):
+        return False
+    pending = state.get("pendingMessageCount")
+    if isinstance(pending, (int, float)) and pending > 0:
+        return False
+    return True
+
+
 class PiRpcClient:
     """Talks to one pi child process. `on(event_name, cb)` subscribes to
     'event' (a pi message), 'stderr' (a line of text) and 'exit' (code, signal)."""
@@ -32,6 +51,7 @@ class PiRpcClient:
         self._buffer = ""
         self._pending: dict[str, dict] = {}
         self._closed = False
+        self._in_turn = False
         self._lock = threading.Lock()
         self._write_lock = threading.Lock()
         self._listeners: dict[str, list[Callable]] = {"event": [], "stderr": [], "exit": [], "error": []}
@@ -111,6 +131,7 @@ class PiRpcClient:
         with self._lock:
             already = self._closed
             self._closed = True
+            self._in_turn = False
             pending = list(self._pending.values())
             self._pending.clear()
             tail = self._stderr_tail.strip()
@@ -157,6 +178,13 @@ class PiRpcClient:
                 waiter["timer"].cancel()
                 waiter["resolve"](msg)
                 return
+        mtype = msg.get("type")
+        if mtype == "agent_start":
+            with self._lock:
+                self._in_turn = True
+        elif mtype == "agent_settled":
+            with self._lock:
+                self._in_turn = False
         self._emit("event", msg)
 
     def _write(self, payload: str) -> None:
@@ -314,6 +342,21 @@ class PiRpcClient:
         return self._session_file
 
     def is_idle(self) -> bool:
-        """The RPC protocol cannot see inside pi; the run's own lifecycle
-        events are the only signal."""
-        return False
+        """Return True when pi is running and not actively streaming, compacting,
+        or holding queued messages.
+
+        Used after `prompt()` to detect slash/extension commands that complete
+        synchronously without starting an agent turn (and therefore never emit
+        `agent_settled`).
+        """
+        with self._lock:
+            if self._closed or self._in_turn:
+                return False
+        try:
+            state = self.get_state()
+        except PiError:
+            return False
+        with self._lock:
+            if self._closed or self._in_turn:
+                return False
+        return state_is_idle(state)

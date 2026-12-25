@@ -15,6 +15,7 @@ import json
 import os
 import re
 import threading
+import time
 from typing import Any, Callable, Optional
 
 from .db import (
@@ -132,6 +133,8 @@ class SessionManager:
         self._pending_reload: set[str] = set()
         # Prompts queued while a session was already running: session_id -> [{seq, message, deliver, voice}]
         self._queued: dict[str, list[dict[str, Any]]] = {}
+        # Strictly decreasing negative sequence counter for ephemeral events.
+        self._last_ephemeral_seq: int = 0
         # Optional external runner daemon so `pi` sessions survive portal restarts.
         self._runner: Optional[RunnerClient] = None
         self._runner_version: Optional[str] = None
@@ -373,14 +376,21 @@ class SessionManager:
             update_session(session_id, {"status": status})
         self._record(session_id, "portal_status", {"status": status})
 
+    def _next_ephemeral_seq(self) -> int:
+        now_neg = -int(time.time() * 1000)
+        with self._lock:
+            seq = min(now_neg, self._last_ephemeral_seq - 1)
+            self._last_ephemeral_seq = seq
+            return seq
+
     def _record(self, session_id: str, type_: str, payload: Any) -> Optional[dict]:
         """Stream updates in memory; persist completed messages and lifecycle metadata."""
         if type_ in EPHEMERAL_EVENTS:
-            # Still deliver it to anyone attached right now, with a negative seq so
-            # it can never be confused with a stored event during replay.
-            import time
+            # Still deliver it to anyone attached right now, with a strictly unique
+            # negative seq so it can never be confused with a stored event during
+            # replay or collide with another ephemeral event in the same millisecond.
             row = {
-                "seq": -int(time.time() * 1000),
+                "seq": self._next_ephemeral_seq(),
                 "session_id": session_id,
                 "type": type_,
                 "payload": json.dumps(payload),
@@ -1090,12 +1100,6 @@ class SessionManager:
     def current_speaker(self, session_id: str) -> Optional[dict]:
         with self._lock:
             return self._speaker.get(session_id)
-
-    def is_busy(self, session_id: str) -> bool:
-        with self._lock:
-            if session_id in self._asking and self._asking[session_id].locked():
-                return True
-        return (get_session(session_id) or {}).get("status") == "running"
 
     def client(self, session_id: str):
         """Access the live client for config reads and writes, starting pi if needed."""

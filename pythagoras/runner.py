@@ -73,13 +73,20 @@ def is_socket_alive(socket_path: str, timeout: float = 1.0) -> bool:
         sock.close()
 
 
+SUBSCRIBER_SEND_TIMEOUT = 5.0
+
+
 class _Subscriber:
     """One connected web portal listening for live session events."""
 
-    def __init__(self, conn: socket.socket):
+    def __init__(self, conn: socket.socket, send_timeout: float = SUBSCRIBER_SEND_TIMEOUT):
         self.conn = conn
         self._lock = threading.Lock()
         self.closed = False
+        try:
+            self.conn.settimeout(send_timeout)
+        except OSError:
+            pass
 
     def send(self, msg: dict) -> bool:
         if self.closed:
@@ -91,8 +98,12 @@ class _Subscriber:
             try:
                 self.conn.sendall(raw)
                 return True
-            except OSError:
+            except (socket.timeout, OSError):
                 self.closed = True
+                try:
+                    self.conn.close()
+                except OSError:
+                    pass
                 return False
 
     def close(self) -> None:
@@ -112,6 +123,7 @@ class RunnerServer:
         *,
         executor_factory: Optional[Callable[[], Any]] = None,
         reconcile_orphans: bool = True,
+        subscriber_send_timeout: float = SUBSCRIBER_SEND_TIMEOUT,
     ):
         self.socket_path = socket_path or default_socket_path()
         self._executor_factory = executor_factory or (lambda: build_executor(EXECUTOR_KIND, SESSION_ROOT))
@@ -120,6 +132,8 @@ class RunnerServer:
         self._live: dict[str, dict] = {}  # session_id -> {"client": ..., "executor": ...}
         self._starting: dict[str, dict[str, Any]] = {}
         self._subscribers: list[_Subscriber] = []
+        self._subscriber_send_timeout = subscriber_send_timeout
+        self._last_ephemeral_seq = 0
         self._server_sock: Optional[socket.socket] = None
         self._stop_event = threading.Event()
         self._accept_thread: Optional[threading.Thread] = None
@@ -147,10 +161,17 @@ class RunnerServer:
                         self._subscribers.remove(sub)
                     sub.close()
 
+    def _next_ephemeral_seq(self) -> int:
+        now_neg = -int(time.time() * 1000)
+        with self._lock:
+            seq = min(now_neg, self._last_ephemeral_seq - 1)
+            self._last_ephemeral_seq = seq
+            return seq
+
     def _record(self, session_id: str, type_: str, payload: Any) -> dict:
         if type_ in EPHEMERAL_EVENTS:
             row = {
-                "seq": -int(time.time() * 1000),
+                "seq": self._next_ephemeral_seq(),
                 "session_id": session_id,
                 "type": type_,
                 "payload": json.dumps(payload),
@@ -413,16 +434,19 @@ class RunnerServer:
                     req_id = req.get("id")
                     if req.get("cmd") == "subscribe":
                         is_subscriber = True
-                        sub = _Subscriber(conn)
+                        sub = _Subscriber(conn, send_timeout=self._subscriber_send_timeout)
                         with self._lock:
                             self._subscribers.append(sub)
-                        sub.send({"id": req_id, "ok": True})
-                        # Keep socket open until peer disconnects.
-                        while not self._stop_event.is_set():
+                        if not sub.send({"id": req_id, "ok": True}):
+                            return
+                        # Keep socket open until peer disconnects or subscriber is dropped.
+                        while not self._stop_event.is_set() and not sub.closed:
                             try:
                                 more = conn.recv(4096)
                                 if not more:
                                     break
+                            except socket.timeout:
+                                continue
                             except OSError:
                                 break
                         return

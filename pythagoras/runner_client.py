@@ -19,7 +19,7 @@ import time
 from typing import Any, Callable, Optional
 
 from .live_events import nanoid
-from .pi_rpc import PiError
+from .pi_rpc import PiError, state_is_idle
 from .runner import default_socket_path, is_socket_alive
 
 
@@ -373,4 +373,10 @@ class RemotePiClient:
         return self._session_file
 
     def is_idle(self) -> bool:
-        return False
+        if self._disposed:
+            return False
+        try:
+            state = self.get_state()
+        except PiError:
+            return False
+        return state_is_idle(state)
