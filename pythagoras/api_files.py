@@ -28,7 +28,9 @@ def _err(e: Exception) -> Response:
     if isinstance(e, FilesError):
         payload: dict[str, Any] = {"error": str(e), "code": e.code, **e.extra}
         return json_response(payload, e.status)
-    return error_response(500, str(e) or e.__class__.__name__)
+    import traceback
+    traceback.print_exc()
+    return error_response(500, "Internal server error")
 
 
 def _workspace_of(req) -> tuple[str | None, Response | None]:
@@ -174,7 +176,9 @@ def files_routes(app: App) -> None:
         ctype = (req.headers.get("Content-Type") or "").lower()
         try:
             if "application/json" in ctype:
-                body = req.json or {}
+                body = req.json
+                if not isinstance(body, dict):
+                    raise FilesError("Invalid or empty JSON upload payload", 400, "invalid")
                 raw_files = body.get("files") or []
                 if not isinstance(raw_files, list):
                     raise FilesError("files must be a list", 400, "invalid")
@@ -190,12 +194,23 @@ def files_routes(app: App) -> None:
                         raise FilesError(f'Invalid base64 payload for "{rel}"', 400, "invalid")
                     items.append((str(rel), raw_bytes))
                 empty_dirs = body.get("emptyDirs") if isinstance(body.get("emptyDirs"), list) else None
+                if not items and not empty_dirs:
+                    raise FilesError("No files or directories provided", 400, "invalid")
                 return upload_files(ws, dir_rel, items, empty_dirs=empty_dirs)
 
             # Raw binary upload with `?name=<relPath>`
             rel_name = req.query.get("name") or ""
             if not rel_name:
                 raise FilesError("name query parameter required for raw upload", 400, "invalid")
+            cl_raw = req.headers.get("Content-Length")
+            if cl_raw is None:
+                raise FilesError("Upload payload required", 400, "invalid")
+            try:
+                declared_len = int(cl_raw)
+            except ValueError:
+                raise FilesError("Invalid Content-Length", 400, "invalid")
+            if declared_len > 0 and len(req.body) < declared_len:
+                raise FilesError("Upload payload truncated", 400, "invalid")
             return upload_files(ws, dir_rel, [(rel_name, req.body)])
         except Exception as e:
             return _err(e)

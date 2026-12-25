@@ -15,6 +15,7 @@ import hashlib
 import hmac
 import os
 import secrets
+import ssl
 import threading
 import time
 from typing import Optional
@@ -172,7 +173,7 @@ def _verify(token: Optional[str]) -> bool:
     if expiry < time.time() * 1000:
         return False
     expected = hmac.new(secret, payload.encode("utf-8"), hashlib.sha256).hexdigest()
-    return hmac.compare_digest(mac, expected)
+    return hmac.compare_digest(mac.encode("utf-8"), expected.encode("utf-8"))
 
 
 def issue_cookie_value() -> tuple[str, str, int]:
@@ -237,7 +238,9 @@ def _has_valid_bearer(req) -> bool:
     if not auth_hdr.lower().startswith("bearer "):
         return False
     supplied = auth_hdr[7:].strip()
-    return bool(supplied) and hmac.compare_digest(supplied, env_secret)
+    return bool(supplied) and hmac.compare_digest(
+        supplied.encode("utf-8"), env_secret.encode("utf-8")
+    )
 
 
 def is_authed(req) -> bool:
@@ -246,15 +249,20 @@ def is_authed(req) -> bool:
     return _has_valid_bearer(req) or _verify(req.cookies.get(COOKIE))
 
 
+def _trust_proxy() -> bool:
+    val = (os.environ.get("PORTAL_TRUST_PROXY") or "").strip().lower()
+    return val in ("1", "true", "yes")
+
+
 def is_https_request(req) -> bool:
-    proto = (req.headers.get("X-Forwarded-Proto") or "").lower()
-    if "https" in proto:
+    handler = getattr(req, "handler", None)
+    conn = getattr(handler, "connection", None)
+    if isinstance(conn, ssl.SSLSocket):
         return True
-    origin = (req.headers.get("Origin") or "").lower()
-    if origin.startswith("https://"):
-        return True
-    referer = (req.headers.get("Referer") or "").lower()
-    return referer.startswith("https://")
+    if _trust_proxy():
+        proto = (req.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+        return proto == "https"
+    return False
 
 
 def _normalize_host(raw: str) -> str:
