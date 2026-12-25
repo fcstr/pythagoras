@@ -40,7 +40,7 @@ COPY deploy/voice deploy/voice
 ARG PYTHAGORAS_VERSION=dev
 ENV PYTHAGORAS_VERSION=$PYTHAGORAS_VERSION
 ENV PATH=/data/bin:$PATH
-ENV PORT=3000 \
+ENV PORT=4100 \
     DATA_DIR=/data \
     SESSION_DIR=/data/sessions \
     WORKSPACE_ROOT=/workspaces \
@@ -48,6 +48,6 @@ ENV PORT=3000 \
     AGENT_HOME=/data/agent-home \
     HOME=/data/home
 RUN mkdir -p /data/home /data/bin /workspaces
-EXPOSE 3000
+EXPOSE 4100
 VOLUME /data
 CMD ["python3", "-m", "pythagoras"]
