@@ -10,23 +10,19 @@ from typing import Optional
 
 from .executors import resolve_pi_bin
 from .httpd import App, error_response
-from .pi_settings import pi_settings_path
+from .pi_settings import pi_settings_path, read_pi_settings, update_pi_settings
 
 
 def _read_settings() -> dict:
-    try:
-        with open(pi_settings_path(), encoding="utf8") as handle:
-            parsed = json.load(handle)
-        return parsed if isinstance(parsed, dict) else {}
-    except Exception:
-        return {}
+    return read_pi_settings()
 
 
 def _write_settings(next_settings: dict) -> None:
-    file = pi_settings_path()
-    os.makedirs(os.path.dirname(file), exist_ok=True)
-    with open(file, "w", encoding="utf8") as handle:
-        handle.write(json.dumps(next_settings, indent=2) + "\n")
+    def replace(current: dict) -> None:
+        current.clear()
+        current.update(next_settings)
+
+    update_pi_settings(replace)
 
 
 def _parse_list(output: str) -> list[dict]:
@@ -164,12 +160,13 @@ def extensions_routes(app: App) -> None:
         if not isinstance(key, str) or not _IDENTIFIER_RE.match(key):
             return error_response(400, "Invalid settings key")
         try:
-            settings = _read_settings()
-            if value in ("", None):
-                settings.pop(key, None)
-            else:
-                settings[key] = value
-            _write_settings(settings)
+            def mutate(settings: dict) -> None:
+                if value in ("", None):
+                    settings.pop(key, None)
+                else:
+                    settings[key] = value
+
+            settings = update_pi_settings(mutate)
             return {"ok": True, "settings": settings}
         except OSError as error:
             return error_response(500, str(error))

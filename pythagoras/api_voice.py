@@ -29,6 +29,10 @@ DEFAULT_VAD = {
     "redemptionMs": 1000,
 }
 
+SPEECH_RETRY_MAX_ATTEMPTS = 40
+SPEECH_RETRY_MAX_WAIT_SECONDS = 30.0
+SPEECH_RETRY_SLEEP_SECONDS = 0.75
+
 _LANGUAGES = (
     "auto", "en", "hi", "bn", "ta", "te", "mr", "gu", "kn", "ml", "ur",
     "zh", "ja", "ko", "es", "fr", "de", "it", "pt", "ar", "ru",
@@ -470,9 +474,13 @@ def voice_routes(app: App) -> None:
 
             # Cancellation may leave Breeze finishing its current GPU
             # operation. Keep one browser request pending instead of exposing
-            # normal contention.
+            # normal contention, up to a bounded deadline/attempt count.
             busy_ms = 0.0
-            while True:
+            retry_started = time.monotonic()
+            upstream = None
+            for attempt_idx in range(SPEECH_RETRY_MAX_ATTEMPTS):
+                if getattr(req, "client_gone", False):
+                    return None
                 attempt = time.monotonic()
                 upstream_req = urllib.request.Request(
                     settings["breezeUrl"],
@@ -487,8 +495,18 @@ def voice_routes(app: App) -> None:
                     if error.code != 409:
                         raise Exception(f"Breeze returned HTTP {error.code}")
                     error.close()
-                    busy_ms += (time.monotonic() - attempt) * 1000
-                    time.sleep(0.75)
+                    now = time.monotonic()
+                    busy_ms += (now - attempt) * 1000
+                    if (
+                        attempt_idx + 1 >= SPEECH_RETRY_MAX_ATTEMPTS
+                        or (now - retry_started) >= SPEECH_RETRY_MAX_WAIT_SECONDS
+                    ):
+                        return error_response(503, "Voice engine is busy; please retry")
+                    if getattr(req, "client_gone", False):
+                        return None
+                    time.sleep(SPEECH_RETRY_SLEEP_SECONDS)
+            if upstream is None:
+                return error_response(503, "Voice engine is busy; please retry")
 
             content_header = upstream.headers.get("content-type") or ""
             if not content_header.startswith("audio/pcm") and not (

@@ -136,7 +136,9 @@ def internal_agent_routes(app: App) -> None:
     @app.post("/api/internal/activity")
     def internal_activity_post(req):
         supplied = req.headers.get("X-Pythagoras-Internal") or ""
-        if not supplied or not hmac.compare_digest(supplied, INTERNAL_TOKEN):
+        if not supplied or not hmac.compare_digest(
+            supplied.encode("utf-8"), INTERNAL_TOKEN.encode("utf-8")
+        ):
             return error_response(401, "Unauthorized")
         body = req.json or {}
         agent_id = body.get("agentId")

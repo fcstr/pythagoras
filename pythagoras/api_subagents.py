@@ -21,7 +21,9 @@ def _failed(e: Exception) -> Response:
 
 def _check_internal(req) -> bool:
     supplied = req.headers.get("X-Pythagoras-Internal") or ""
-    return bool(supplied and hmac.compare_digest(supplied, INTERNAL_TOKEN))
+    return bool(
+        supplied and hmac.compare_digest(supplied.encode("utf-8"), INTERNAL_TOKEN.encode("utf-8"))
+    )
 
 
 def internal_subagent_routes(app: App) -> None:

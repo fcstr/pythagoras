@@ -30,7 +30,7 @@ from .projects import is_within
 
 def _check_internal(req) -> bool:
     got = (req.headers.get("x-pythagoras-internal") or "").strip()
-    return bool(got) and hmac.compare_digest(got, INTERNAL_TOKEN)
+    return bool(got) and hmac.compare_digest(got.encode("utf-8"), INTERNAL_TOKEN.encode("utf-8"))
 
 
 def _media_err(e: Exception) -> Response:
@@ -43,11 +43,12 @@ def _read_workspace_media(workspace: str, rel_path: str, expected_kind: str) -> 
     clean = (rel_path or "").strip()
     if not clean:
         raise MediaError("path is required.", 400)
-    root = os.path.abspath(workspace)
-    candidate = os.path.abspath(clean) if os.path.isabs(clean) else os.path.abspath(os.path.join(root, clean))
+    root = os.path.realpath(workspace)
+    raw_candidate = os.path.abspath(clean) if os.path.isabs(clean) else os.path.abspath(os.path.join(root, clean))
+    candidate = os.path.realpath(raw_candidate)
     if not is_within(root, candidate):
         raise MediaError("Path escapes the chat workspace.", 403)
-    if not os.path.isfile(candidate) or os.path.islink(candidate):
+    if not os.path.isfile(candidate) or os.path.islink(raw_candidate):
         raise MediaError(f"File not found: {rel_path}", 404)
     size = os.path.getsize(candidate)
     if size > MAX_UPLOAD_BYTES:
@@ -519,9 +520,10 @@ def media_routes(app: App) -> None:
         rel = (req.query.get("path") or "").strip()
         if not rel:
             return error_response(400, "path required")
-        root = os.path.abspath(session["workspace"])
-        candidate = os.path.abspath(os.path.join(root, rel))
-        if not is_within(root, candidate) or not os.path.isfile(candidate) or os.path.islink(candidate):
+        root = os.path.realpath(session["workspace"])
+        raw_candidate = os.path.abspath(os.path.join(root, rel))
+        candidate = os.path.realpath(raw_candidate)
+        if not is_within(root, candidate) or not os.path.isfile(candidate) or os.path.islink(raw_candidate):
             return error_response(404, "Not found")
         with open(candidate, "rb") as f:
             head = f.read(64)

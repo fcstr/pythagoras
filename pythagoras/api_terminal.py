@@ -21,6 +21,7 @@ import os
 import signal
 import subprocess
 import threading
+import time
 import uuid
 from typing import Callable, Optional
 
@@ -28,6 +29,8 @@ from .db import get_session
 from .httpd import App, error_response
 
 MAX_SCROLLBACK = 200_000
+EXITED_TERM_TTL_SECONDS = 300.0
+MAX_EXITED_TERMS = 16
 
 
 class _Term:
@@ -38,11 +41,73 @@ class _Term:
         self.buffer = ""
         self.listeners: set[Callable[[str], None]] = set()
         self.exited = False
+        self.exited_at: Optional[float] = None
         self.lock = threading.Lock()
 
 
 _terms: dict[str, _Term] = {}
 _terms_lock = threading.Lock()
+
+
+def _prune_exited_terms(now: Optional[float] = None) -> int:
+    """Remove expired or excess exited terminals so `_terms` stays bounded."""
+    current = time.monotonic() if now is None else now
+    removed = 0
+    with _terms_lock:
+        expired = [
+            tid
+            for tid, term in _terms.items()
+            if term.exited
+            and term.exited_at is not None
+            and (current - term.exited_at) >= EXITED_TERM_TTL_SECONDS
+        ]
+        for tid in expired:
+            _terms.pop(tid, None)
+            removed += 1
+
+        exited_remaining = [
+            (tid, term.exited_at if term.exited_at is not None else 0.0)
+            for tid, term in _terms.items()
+            if term.exited
+        ]
+        if len(exited_remaining) > MAX_EXITED_TERMS:
+            exited_remaining.sort(key=lambda item: item[1])
+            excess = len(exited_remaining) - MAX_EXITED_TERMS
+            for tid, _ in exited_remaining[:excess]:
+                _terms.pop(tid, None)
+                removed += 1
+    return removed
+
+
+def _terminate_term(term: _Term) -> None:
+    try:
+        if os.name == "nt":
+            term.proc.terminate()
+        else:
+            pgid = os.getpgid(term.proc.pid)
+            try:
+                os.killpg(pgid, signal.SIGHUP)
+            except ProcessLookupError:
+                return
+            except OSError:
+                try:
+                    term.proc.send_signal(signal.SIGHUP)
+                except OSError:
+                    pass
+            try:
+                term.proc.wait(timeout=0.2)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(pgid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                except OSError:
+                    try:
+                        term.proc.terminate()
+                    except OSError:
+                        pass
+    except OSError:
+        pass
 
 
 def _create(cwd: str) -> _Term:
@@ -58,6 +123,7 @@ def _create(cwd: str) -> _Term:
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         bufsize=0,
+        start_new_session=True,
     )
     term = _Term(term_id, proc)
 
@@ -83,13 +149,16 @@ def _create(cwd: str) -> _Term:
     def watch() -> None:
         proc.wait()
         term.exited = True
+        term.exited_at = time.monotonic()
         with term.lock:
             listeners = list(term.listeners)
         for listener in listeners:
             listener("\r\n[session ended]\r\n")
+        _prune_exited_terms()
 
     threading.Thread(target=pump, daemon=True).start()
     threading.Thread(target=watch, daemon=True).start()
+    _prune_exited_terms()
     with _terms_lock:
         _terms[term_id] = term
     return term
@@ -194,8 +263,5 @@ def terminal_routes(app: App) -> None:
         with _terms_lock:
             term = _terms.pop(req.params["id"], None)
         if term is not None:
-            try:
-                term.proc.send_signal(signal.SIGHUP)
-            except OSError:
-                pass
+            _terminate_term(term)
         return {"ok": True}

@@ -14,7 +14,7 @@ import urllib.request
 from typing import Optional
 
 from . import browser_service as service
-from .api_mcp import read_mcp_file, write_mcp_file
+from .api_mcp import mcp_lock, read_mcp_file, write_mcp_file
 from .db import _rows, browser_allowlist, get_db, set_browser_allowlist
 from .httpd import App, error_response
 
@@ -97,43 +97,44 @@ def pin_connection() -> None:
     click or keystroke; explicit snapshot and find calls still return their
     requested content.
     """
-    state = read_mcp_file()
-    if state.get("error"):
-        return
-    config = state["config"]
-    changed = False
-    for entry in config["mcpServers"].values():
-        args = entry.get("args")
-        if not isinstance(args, list) or "--cdp-endpoint" not in args or CDP not in args:
-            continue
-        pinned = f"@playwright/mcp@{MCP_VERSION}"
-        try:
-            at = next(
-                i
-                for i, arg in enumerate(args)
-                if isinstance(arg, str) and arg.startswith("@playwright/mcp@")
-            )
-        except StopIteration:
-            continue
-        if args[at] != pinned:
-            args[at] = pinned
-            changed = True
-        if "--snapshot-mode" not in args:
-            args += ["--snapshot-mode", "none"]
-            changed = True
-        else:
-            mode = args.index("--snapshot-mode")
-            if mode + 1 >= len(args) or args[mode + 1] != "none":
-                if mode + 1 < len(args):
-                    args[mode + 1] = "none"
-                else:
-                    args.append("none")
+    with mcp_lock:
+        state = read_mcp_file()
+        if state.get("error"):
+            return
+        config = state["config"]
+        changed = False
+        for entry in config["mcpServers"].values():
+            args = entry.get("args")
+            if not isinstance(args, list) or "--cdp-endpoint" not in args or CDP not in args:
+                continue
+            pinned = f"@playwright/mcp@{MCP_VERSION}"
+            try:
+                at = next(
+                    i
+                    for i, arg in enumerate(args)
+                    if isinstance(arg, str) and arg.startswith("@playwright/mcp@")
+                )
+            except StopIteration:
+                continue
+            if args[at] != pinned:
+                args[at] = pinned
                 changed = True
-    if changed:
-        write_mcp_file(config)
-        print(
-            f"[portal] configured browser MCP @playwright/mcp@{MCP_VERSION} with on-demand snapshots"
-        )
+            if "--snapshot-mode" not in args:
+                args += ["--snapshot-mode", "none"]
+                changed = True
+            else:
+                mode = args.index("--snapshot-mode")
+                if mode + 1 >= len(args) or args[mode + 1] != "none":
+                    if mode + 1 < len(args):
+                        args[mode + 1] = "none"
+                    else:
+                        args.append("none")
+                    changed = True
+        if changed:
+            write_mcp_file(config)
+            print(
+                f"[portal] configured browser MCP @playwright/mcp@{MCP_VERSION} with on-demand snapshots"
+            )
 
 
 def _ui_port() -> str:
@@ -208,23 +209,25 @@ def browser_routes(app: App) -> None:
         which is how the agent ended up holding tools for a browser that had
         been removed.
         """
-        state = read_mcp_file()
-        if state.get("error"):
-            return error_response(409, f'Fix mcp.json first: {state["error"]}')
-        state["config"]["mcpServers"][MCP_NAME] = _mcp_entry()
-        write_mcp_file(state["config"])
-        return {"connectedAs": MCP_NAME}
+        with mcp_lock:
+            state = read_mcp_file()
+            if state.get("error"):
+                return error_response(409, f'Fix mcp.json first: {state["error"]}')
+            state["config"]["mcpServers"][MCP_NAME] = _mcp_entry()
+            write_mcp_file(state["config"])
+            return {"connectedAs": MCP_NAME}
 
     @app.delete("/api/browser/connect")
     def browser_disconnect(req):
-        state = read_mcp_file()
-        if state.get("error"):
-            return error_response(409, f'Fix mcp.json first: {state["error"]}')
-        name = _find_connection()
-        if name:
-            state["config"]["mcpServers"].pop(name, None)
-        write_mcp_file(state["config"])
-        return {"connectedAs": None}
+        with mcp_lock:
+            state = read_mcp_file()
+            if state.get("error"):
+                return error_response(409, f'Fix mcp.json first: {state["error"]}')
+            name = _find_connection()
+            if name:
+                state["config"]["mcpServers"].pop(name, None)
+            write_mcp_file(state["config"])
+            return {"connectedAs": None}
 
     @app.post("/api/browser/install")
     def browser_install(req):

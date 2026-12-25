@@ -57,16 +57,17 @@ class GitError(Exception):
 
 
 # Per-repository write serialization so concurrent index mutations never race.
+# Re-entrant so high-level helpers (e.g. create_pr -> push_remote) do not deadlock.
 _write_locks_guard = threading.Lock()
-_write_locks: dict[str, threading.Lock] = {}
+_write_locks: dict[str, threading.RLock] = {}
 
 
-def _repo_lock(repo_dir: str) -> threading.Lock:
+def _repo_lock(repo_dir: str) -> threading.RLock:
     key = os.path.realpath(repo_dir)
     with _write_locks_guard:
         lock = _write_locks.get(key)
         if lock is None:
-            lock = threading.Lock()
+            lock = threading.RLock()
             _write_locks[key] = lock
         return lock
 
