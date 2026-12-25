@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.16 (2026-12-25)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Other Changes
+* fix: resolve 47 audit issues across HTTP, security, sessions, channels, routines, ops, and web (#61–#108) by @fcstr in https://github.com/fcstr/pythagoras/pull/109
+
+
+**Full Changelog**: https://github.com/fcstr/pythagoras/compare/v0.1.15...v0.1.16
+
 ## 0.1.15 (2026-12-18)
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
