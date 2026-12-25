@@ -23,7 +23,9 @@ export function CanvasPanel({sessionId,open,setOpen,showToggle=true}:{sessionId:
     const source=new EventSource(root+'/events');
     source.onopen=()=>setConnected(true);source.onerror=()=>setConnected(false);
     source.onmessage=event=>{
-      const data=JSON.parse(event.data);updates.current++;
+      let data:any;
+      try{data=JSON.parse(event.data);}catch(err){console.warn('Ignoring malformed canvas SSE frame:',err);return;}
+      updates.current++;
       if(data.type==='snapshot'){setRows(data.canvases);return;}
       if(data.type==='delete'){setRows(prev=>prev.filter(row=>row.id!==data.id));return;}
       const row=data.canvas as Canvas;

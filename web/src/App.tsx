@@ -122,9 +122,19 @@ function Shell({
   const [moreBefore, setMoreBefore] = useState(false);
   const [loadingBefore, setLoadingBefore] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [streamError, setStreamError] = useState<{
+    kind: "reconnecting" | "disconnected";
+    message: string;
+  } | null>(null);
   const [uiQueue, setUiQueue] = useState<UiRequest[]>([]);
   const [unreadNotes, setUnreadNotes] = useState(0);
   const esRef = useRef<EventSource | null>(null);
+  const retryStreamRef = useRef<(() => void) | null>(null);
+  const activeIdRef = useRef<string | null>(null);
+  activeIdRef.current = sessionId ?? null;
+  const loadingBeforeRef = useRef(false);
+  const eventsRef = useRef<PortalEvent[]>(events);
+  eventsRef.current = events;
 
   const { places, reload: reloadPlaces } = usePlaces(sessions, sessionsAsked);
 
@@ -182,19 +192,39 @@ function Shell({
   // Replay-then-tail for whichever session is in the URL.
   useEffect(() => {
     esRef.current?.close();
+    retryStreamRef.current = null;
+    loadingBeforeRef.current = false;
+    setLoadingBefore(false);
     setEvents([]);
     setMoreBefore(false);
     setUiQueue([]);
+    setStreamError(null);
     if (!sessionId) return;
 
+    const SSE_BACKOFF_MS = [2000, 4000, 8000, 15000];
+    const SSE_MAX_RETRIES = 8;
     let cancelled = false;
     let seq = 0;
     let hadError = false;
+    let retryAttempt = 0;
+    let retryTimer: number | null = null;
+
+    const clearRetryTimer = () => {
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+    };
+
     const connect = () => {
       if (cancelled) return;
+      clearRetryTimer();
       const es = new EventSource(`/api/sessions/${sessionId}/events?since=${seq}`);
       esRef.current = es;
       es.onopen = () => {
+        if (cancelled || esRef.current !== es) return;
+        retryAttempt = 0;
+        setStreamError(null);
         if (hadError) {
           hadError = false;
           window.dispatchEvent(new Event("pythagoras-reconnected"));
@@ -202,7 +232,13 @@ function Shell({
       };
       es.addEventListener("live-reset", () => setEvents(resetLiveEvents));
       es.onmessage = (m) => {
-        const ev: PortalEvent = JSON.parse(m.data);
+        let ev: PortalEvent;
+        try {
+          ev = JSON.parse(m.data) as PortalEvent;
+        } catch (err) {
+          console.warn("Ignoring malformed session SSE frame:", err);
+          return;
+        }
         // Live edit/delete/queue mutations prune removed stored events in place.
         if (ev.type === "portal_events_removed") {
           const { from, to } = ev.payload as { from?: number; to?: number | null };
@@ -266,14 +302,67 @@ function Shell({
         });
       });
       es.onerror = () => {
+        if (cancelled || esRef.current !== es) return;
         hadError = true;
         es.close();
-        setTimeout(connect, 2000);
+        retryAttempt += 1;
+        void (async () => {
+          try {
+            const probe = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`);
+            if (cancelled || esRef.current !== es) return;
+            if (probe.status === 401 || probe.status === 403) {
+              setStreamError({
+                kind: "disconnected",
+                message: "Session authentication expired. Sign in again or reload.",
+              });
+              return;
+            }
+            if (probe.status === 404) {
+              setStreamError({
+                kind: "disconnected",
+                message: "This session no longer exists.",
+              });
+              return;
+            }
+          } catch {
+            // Network offline or unreachable; fall through to exponential backoff.
+            if (cancelled || esRef.current !== es) return;
+          }
+
+          if (retryAttempt >= SSE_MAX_RETRIES) {
+            setStreamError({
+              kind: "disconnected",
+              message: "Disconnected from live session stream.",
+            });
+            return;
+          }
+          if (retryAttempt >= 2) {
+            setStreamError({
+              kind: "reconnecting",
+              message: "Connection to live session interrupted. Reconnecting…",
+            });
+          }
+          const delay = SSE_BACKOFF_MS[Math.min(retryAttempt - 1, SSE_BACKOFF_MS.length - 1)];
+          clearRetryTimer();
+          retryTimer = window.setTimeout(connect, delay);
+        })();
       };
     };
+
+    retryStreamRef.current = () => {
+      if (cancelled) return;
+      clearRetryTimer();
+      retryAttempt = 0;
+      setStreamError(null);
+      esRef.current?.close();
+      connect();
+    };
+
     connect();
     return () => {
       cancelled = true;
+      clearRetryTimer();
+      retryStreamRef.current = null;
       esRef.current?.close();
     };
   }, [sessionId, refreshSessions]);
@@ -404,6 +493,21 @@ function Shell({
           </div>
         </div>
         {error && <div className="bg-danger/10 px-4 py-2 text-sm text-danger">{error}</div>}
+        {streamError && (
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-3 bg-danger/10 px-4 py-2 text-sm text-danger"
+          >
+            <span>{streamError.message}</span>
+            <button
+              type="button"
+              onClick={() => retryStreamRef.current?.()}
+              className="shrink-0 rounded-md border border-danger/30 bg-danger/10 px-2.5 py-1 text-xs font-medium text-danger transition hover:bg-danger/20"
+            >
+              Retry
+            </button>
+          </div>
+        )}
         {view === "sessions" ? (
           <SessionsPage
             sessions={sessions}
@@ -479,17 +583,35 @@ function Shell({
             hasEarlier={moreBefore}
             loadingEarlier={loadingBefore}
             onLoadEarlier={async () => {
-              const oldest = events.find((e) => e.seq > 0)?.seq;
-              if (!oldest || loadingBefore) return;
+              const targetSessionId = active.id;
+              const oldest = eventsRef.current.find((e) => e.seq > 0)?.seq;
+              if (!oldest || loadingBeforeRef.current) return false;
+              loadingBeforeRef.current = true;
               setLoadingBefore(true);
               try {
-                const r = await api.olderEvents(active.id, oldest);
-                setEvents((prev) => [...r.events, ...prev]);
+                const r = await api.olderEvents(targetSessionId, oldest);
+                if (activeIdRef.current !== targetSessionId) return false;
                 setMoreBefore(r.more);
+                if (r.events.length === 0) return false;
+                const currentSeqs = new Set(
+                  eventsRef.current.filter((e) => e.seq > 0).map((e) => e.seq),
+                );
+                const hasNew = r.events.some((e) => e.seq <= 0 || !currentSeqs.has(e.seq));
+                setEvents((prev) => {
+                  const existingSeqs = new Set(prev.filter((e) => e.seq > 0).map((e) => e.seq));
+                  const fresh = r.events.filter((e) => e.seq <= 0 || !existingSeqs.has(e.seq));
+                  if (fresh.length === 0) return prev;
+                  return [...fresh, ...prev];
+                });
+                return hasNew;
               } catch {
                 // Leave the button where it is; trying again is free.
+                return false;
               } finally {
-                setLoadingBefore(false);
+                loadingBeforeRef.current = false;
+                if (activeIdRef.current === targetSessionId) {
+                  setLoadingBefore(false);
+                }
               }
             }}
             onSend={async (msg, options) => {

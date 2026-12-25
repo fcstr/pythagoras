@@ -262,34 +262,51 @@ export function ComposerBar({
   /** Where the handle sits mid-drag, before the change is sent. */
   const [dragEffort, setDragEffort] = useState<number | null>(null);
   const ref = useRef<HTMLDivElement>(null);
+  const activeSessionIdRef = useRef(sessionId);
+  activeSessionIdRef.current = sessionId;
+  const loadSeqRef = useRef(0);
+  const catalogueSeqRef = useRef(0);
 
-  const load = () =>
-    api
-      .config(sessionId)
-      .then((next) =>
+  const load = () => {
+    const targetSessionId = sessionId;
+    const reqSeq = ++loadSeqRef.current;
+    return api
+      .config(targetSessionId)
+      .then((next) => {
+        if (activeSessionIdRef.current !== targetSessionId || loadSeqRef.current !== reqSeq) return;
         setCfg((prev) => ({
           ...next,
           // /config is the cheap route and reports neither, so anything already
           // known — seeded levels, a catalogue already fetched — is kept.
           thinking: next.thinking.levels.length ? next.thinking : prev.thinking,
           models: next.models.models.length ? next.models : prev.models,
-        }))
-      )
+        }));
+      })
       .catch(() => {});
+  };
 
   useEffect(() => {
+    loadSeqRef.current += 1;
+    catalogueSeqRef.current += 1;
     setCfg(seed(session));
     setOpen(null);
     setDragEffort(null);
+    setLoadingCatalogue(false);
+    setConfigError(null);
     load();
   }, [sessionId]);
 
   const refreshCatalogue = () => {
+    const targetSessionId = sessionId;
+    const reqSeq = ++catalogueSeqRef.current;
     setLoadingCatalogue(true);
     setConfigError(null);
     api
-      .models(sessionId)
+      .models(targetSessionId)
       .then((next) => {
+        if (activeSessionIdRef.current !== targetSessionId || catalogueSeqRef.current !== reqSeq) {
+          return;
+        }
         setCfg(next);
         if (next.error) {
           setConfigError(next.error);
@@ -302,9 +319,16 @@ export function ComposerBar({
         }
       })
       .catch((e) => {
+        if (activeSessionIdRef.current !== targetSessionId || catalogueSeqRef.current !== reqSeq) {
+          return;
+        }
         setConfigError(e instanceof Error ? e.message : String(e));
       })
-      .finally(() => setLoadingCatalogue(false));
+      .finally(() => {
+        if (activeSessionIdRef.current === targetSessionId && catalogueSeqRef.current === reqSeq) {
+          setLoadingCatalogue(false);
+        }
+      });
   };
 
   // Paint immediately from localStorage cache, but refresh once per page load
